@@ -1,0 +1,24 @@
+Crea una aplicación en Delphi 13 Florence cross-platform (Windows - Linux) con FMX para ejecutar comandos git local y a un servidor. Debe tener las siguientes características y funciones:
+- Utilizar un theme oscuro con color azul de AccentColor, material plano
+- Agregarse al menú contextual para carpetas que permita abrir su GUI en esa raiz
+- Implementar los comandos git comunes y frecuentes, mostrando un listado de ellos con su explicación correspondiente en panel lateral y que al seleccionar alguno con el cursor o mouse, se ejecute en un panel inferior con un terminal mostrando el resultado. En aquellos que lleven parámetros como por ejemplo "mensaje" los pida con una ventana flotante.
+- Mostrar en un listado seleccionable los commits existentes en la carpeta de proyectos que se está trabajando y al seleccionar uno por cursor o mouse, preguntar qué se desea realizar (revert, etc)
+- Ante toda acción seleccionada por el usuario, siempre preguntar si desea ejecutar o cancelar la acción antes de continuar mostrando un mensaje con el comando seleccionado y su explicación
+- Mostrar una ventana de configuración que tenga: agregar a menú contextual (checkbox), listado de tipos de archivos/carpetas existentes en la carpeta de proyectos que se ha ejecutado para marcar los que se quieran agregar con commits ignorando los que no sean seleccionados (checklistbox). Esta selección se debe guardar globalmente para ser utilizada en otros proyectos y por lo tanto ya mostrarse ese listado con los items seleccionados/ignorados. Agregar opción para definir opacidad del GUI (trackbar, preterminado 90%). Agregar una opción para agregar automáticamente al final de cada mensaje de commit un formato de hora/fecha definido por el usuario (checkbox), 
+muestrando varias opciones en un dropboxlist editable, predeterminando yyyy-mm-dd hhmmss. Agregar las opciones de configuración para realizar git a servidor online (TEdits con sus respectivos parámetros necesarios).
+- La interfaz GUI debe comenzar en wsNormal movible por su TitleBar con la opción de maximizar/minimizar.
+- Debe llamarse Sapiem GUI Tool, y todo en español
+- Debe tener acceso a ejecutarse sobre cada carpeta que se pida
+
+
+======================
+
+Los botones de la ventana principal ni de los mensajes responden al clic. 
+Dale diseño al titlebar de los mensajes mostrados, actualmente no corresponden con el theme
+No puedo evaluar el resto porque no responden los botones
+La navegación por el listado de comandos y su ayuda sí funcionan perfectos
+Los botones del sistema cerrar, minimizar y maximizar no responden y son muy pequeños
+El titlebar no responde con clic, doble clic, ni arrastre (drag)
+Todos los controles si aceptan tabstop y funcionan al Enter
+El acceso directo en menú contextual no tiene el ícono y se posiciona al inicio del menú (elimina del registro el valor de cadena Position = Top)
+El título de la App está mal, es Sapiem GIT Tool y debe arreglarse en el exe, GUI y acceso directo del menú contextual 
