@@ -22,3 +22,11 @@ El titlebar no responde con clic, doble clic, ni arrastre (drag)
 Todos los controles si aceptan tabstop y funcionan al Enter
 El acceso directo en menú contextual no tiene el ícono y se posiciona al inicio del menú (elimina del registro el valor de cadena Position = Top)
 El título de la App está mal, es Sapiem GIT Tool y debe arreglarse en el exe, GUI y acceso directo del menú contextual 
+
+=======================
+
+Este proyecto está creado en Delphi 13 Florence (instalado en esta PC) y es para trabajar con comandos GIT
+Del lado izquierdo salen los comandos más comunes utilizados, marcándose de color ocre los más comunes ejecutados por el usuario. Agrupa estos comandos según si son generales, para git local y para remoto
+Al dar clic, se muestra en panel derecho su ayuda. Al dar doble clic se ejecuta. El comando se muestra como label, ponlo en un edit por si antes de ejecutarlo, el usuario quiere hacer algún cambio en parámetros o nombre
+La configuración está para ser guardada global y no debe ser. Cada carpeta de proyecto debe tener su configuración propia de repositorio, principalmente el listado de extensiones de archivos y carpetas a inluir/excluir, ULR y rama del remoto. Global debe ser el resto.
+Agrega la opción para guardar global, que los tipos de archivos puedan guardarse predefinidos y utilizarse en proyectos nuevos. Para eso agrega un botón Salvar y que pregunte el nombre del perfil de archivos a guardar predefinidos (Ej. Delphi proyecto, Python proyecto, etc según escriba el usuario). Luego mostrarlos en un dropbox los perfiles salvados para si se selecciona alguno, marcar los archivos predefinidos

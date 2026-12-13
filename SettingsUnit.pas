@@ -6,17 +6,14 @@ uses
   System.SysUtils, System.Classes, System.IniFiles, System.IOUtils;
 
 type
+  // Configuración global: se guarda una sola vez para toda la aplicación.
   TAppSettings = class
   private
     FContextMenu: Boolean;
     FOpacity: Integer;
     FAppendTimestamp: Boolean;
     FTimestampFormat: string;
-    FRemoteUrl: string;
-    FRemoteBranch: string;
     FLastFolder: string;
-    FFileTypes: TStringList;
-    FFolderTypes: TStringList;
     FFontName: string;
     FFontSize: Integer;
     FListFontName: string;
@@ -28,15 +25,16 @@ type
     procedure Assign(ASource: TAppSettings);
     procedure Load;
     procedure Save;
+    procedure GetProfileNames(AInto: TStrings);
+    function LoadProfile(const AName: string; AFileTypes,
+      AFolderTypes: TStrings): Boolean;
+    procedure SaveProfile(const AName: string; AFileTypes,
+      AFolderTypes: TStrings);
     property ContextMenu: Boolean read FContextMenu write FContextMenu;
     property Opacity: Integer read FOpacity write FOpacity;
     property AppendTimestamp: Boolean read FAppendTimestamp write FAppendTimestamp;
     property TimestampFormat: string read FTimestampFormat write FTimestampFormat;
-    property RemoteUrl: string read FRemoteUrl write FRemoteUrl;
-    property RemoteBranch: string read FRemoteBranch write FRemoteBranch;
     property LastFolder: string read FLastFolder write FLastFolder;
-    property FileTypes: TStringList read FFileTypes;
-    property FolderTypes: TStringList read FFolderTypes;
     property FontName: string read FFontName write FFontName;
     property FontSize: Integer read FFontSize write FFontSize;
     property ListFontName: string read FListFontName write FListFontName;
@@ -44,12 +42,33 @@ type
     property UsedCommands: TStringList read FUsedCommands;
   end;
 
+  // Configuración por proyecto: cada carpeta de repositorio tiene la suya.
+  TProjectSettings = class
+  private
+    FRemoteUrl: string;
+    FRemoteBranch: string;
+    FFileTypes: TStringList;
+    FFolderTypes: TStringList;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Assign(ASource: TProjectSettings);
+    procedure Load(const ARoot: string);
+    procedure Save(const ARoot: string);
+    property RemoteUrl: string read FRemoteUrl write FRemoteUrl;
+    property RemoteBranch: string read FRemoteBranch write FRemoteBranch;
+    property FileTypes: TStringList read FFileTypes;
+    property FolderTypes: TStringList read FFolderTypes;
+  end;
+
 function ConfigFolder: string;
 function SettingsFileName: string;
+function ProfilesFileName: string;
+function ProjectConfigFileName(const ARoot: string): string;
 function FormatCommitStamp(const AFormat: string; ADateTime: TDateTime): string;
 procedure ScanProjectTypes(const ARoot: string; AExtensions, AFolders: TStrings);
-function ShowSettingsDialog(AOwner: TComponent; ASettings: TAppSettings;
-  const ARoot: string): Boolean;
+function ShowSettingsDialog(AOwner: TComponent; AGlobal: TAppSettings;
+  AProject: TProjectSettings; const ARoot: string): Boolean;
 
 implementation
 
@@ -57,7 +76,7 @@ uses
   System.Types, System.UITypes,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Layouts, FMX.StdCtrls,
   FMX.Edit, FMX.ComboEdit, FMX.ListBox, FMX.Objects, FMX.Graphics,
-  ThemeUnit;
+  ThemeUnit, DialogsUnit;
 
 function ConfigFolder: string;
 begin
@@ -71,6 +90,35 @@ end;
 function SettingsFileName: string;
 begin
   Result := System.IOUtils.TPath.Combine(ConfigFolder, 'settings.ini');
+end;
+
+function ProfilesFileName: string;
+begin
+  Result := System.IOUtils.TPath.Combine(ConfigFolder, 'profiles.ini');
+end;
+
+function RootProjectConfigFileName(const ARoot: string): string;
+begin
+  Result := System.IOUtils.TPath.Combine(ARoot, '.sapiemgit.ini');
+end;
+
+function ProjectConfigFileName(const ARoot: string): string;
+var
+  LGit: string;
+begin
+  LGit := System.IOUtils.TPath.Combine(ARoot, '.git');
+  if System.IOUtils.TDirectory.Exists(LGit) then
+    Result := System.IOUtils.TPath.Combine(LGit, 'sapiemgit.ini')
+  else
+    Result := RootProjectConfigFileName(ARoot);
+end;
+
+function ExistingProjectConfigFileName(const ARoot: string): string;
+begin
+  Result := ProjectConfigFileName(ARoot);
+  if not System.IOUtils.TFile.Exists(Result) and
+    System.IOUtils.TFile.Exists(RootProjectConfigFileName(ARoot)) then
+    Result := RootProjectConfigFileName(ARoot);
 end;
 
 function FormatCommitStamp(const AFormat: string; ADateTime: TDateTime): string;
@@ -205,16 +253,10 @@ begin
   FOpacity := 90;
   FAppendTimestamp := True;
   FTimestampFormat := 'yyyy-mm-dd hhmmss';
-  FRemoteUrl := '';
-  FRemoteBranch := 'main';
   FLastFolder := '';
-  FFileTypes := TStringList.Create;
-  FFolderTypes := TStringList.Create;
   FUsedCommands := TStringList.Create;
   FUsedCommands.Sorted := True;
   FUsedCommands.Duplicates := dupIgnore;
-  FFileTypes.CommaText := '.pas,.dpr,.dpk,.inc,.dfm,.fmx,.sql,.txt';
-  FFolderTypes.CommaText := '';
 {$IFDEF MSWINDOWS}
   FFontName := 'Segoe UI';
   FListFontName := 'Consolas';
@@ -228,8 +270,6 @@ end;
 
 destructor TAppSettings.Destroy;
 begin
-  FFileTypes.Free;
-  FFolderTypes.Free;
   FUsedCommands.Free;
   inherited;
 end;
@@ -242,11 +282,7 @@ begin
   FOpacity := ASource.FOpacity;
   FAppendTimestamp := ASource.FAppendTimestamp;
   FTimestampFormat := ASource.FTimestampFormat;
-  FRemoteUrl := ASource.FRemoteUrl;
-  FRemoteBranch := ASource.FRemoteBranch;
   FLastFolder := ASource.FLastFolder;
-  FFileTypes.Assign(ASource.FFileTypes);
-  FFolderTypes.Assign(ASource.FFolderTypes);
   FFontName := ASource.FFontName;
   FFontSize := ASource.FFontSize;
   FListFontName := ASource.FListFontName;
@@ -268,13 +304,7 @@ begin
         FAppendTimestamp);
       FTimestampFormat := Ini.ReadString('Commit', 'TimestampFormat',
         FTimestampFormat);
-      FRemoteUrl := Ini.ReadString('Remote', 'Url', FRemoteUrl);
-      FRemoteBranch := Ini.ReadString('Remote', 'Branch', FRemoteBranch);
       FLastFolder := Ini.ReadString('General', 'LastFolder', FLastFolder);
-      FFileTypes.CommaText := Ini.ReadString('Scan', 'FileTypes',
-        FFileTypes.CommaText);
-      FFolderTypes.CommaText := Ini.ReadString('Scan', 'FolderTypes',
-        FFolderTypes.CommaText);
       FFontName := Ini.ReadString('UI', 'FontName', FFontName);
       FFontSize := Ini.ReadInteger('UI', 'FontSize', FFontSize);
       if FFontSize < 9 then
@@ -308,11 +338,7 @@ begin
       Ini.WriteInteger('General', 'Opacity', FOpacity);
       Ini.WriteBool('Commit', 'AppendTimestamp', FAppendTimestamp);
       Ini.WriteString('Commit', 'TimestampFormat', FTimestampFormat);
-      Ini.WriteString('Remote', 'Url', FRemoteUrl);
-      Ini.WriteString('Remote', 'Branch', FRemoteBranch);
       Ini.WriteString('General', 'LastFolder', FLastFolder);
-      Ini.WriteString('Scan', 'FileTypes', FFileTypes.CommaText);
-      Ini.WriteString('Scan', 'FolderTypes', FFolderTypes.CommaText);
       Ini.WriteString('UI', 'FontName', FFontName);
       Ini.WriteInteger('UI', 'FontSize', FFontSize);
       Ini.WriteString('UI', 'ListFontName', FListFontName);
@@ -325,14 +351,181 @@ begin
   end;
 end;
 
+procedure TAppSettings.GetProfileNames(AInto: TStrings);
+var
+  Ini: TIniFile;
+begin
+  AInto.Clear;
+  try
+    TDirectory.CreateDirectory(ConfigFolder);
+    Ini := TIniFile.Create(ProfilesFileName);
+    try
+      Ini.ReadSections(AInto);
+    finally
+      Ini.Free;
+    end;
+  except
+  end;
+end;
+
+function TAppSettings.LoadProfile(const AName: string; AFileTypes,
+  AFolderTypes: TStrings): Boolean;
+var
+  Ini: TIniFile;
+  LSections: TStringList;
+begin
+  Result := False;
+  try
+    TDirectory.CreateDirectory(ConfigFolder);
+    Ini := TIniFile.Create(ProfilesFileName);
+    try
+      LSections := TStringList.Create;
+      try
+        Ini.ReadSections(LSections);
+        if LSections.IndexOf(AName) < 0 then
+          Exit;
+      finally
+        LSections.Free;
+      end;
+      AFileTypes.CommaText := Ini.ReadString(AName, 'FileTypes', '');
+      AFolderTypes.CommaText := Ini.ReadString(AName, 'FolderTypes', '');
+      Result := True;
+    finally
+      Ini.Free;
+    end;
+  except
+    Result := False;
+  end;
+end;
+
+procedure TAppSettings.SaveProfile(const AName: string; AFileTypes,
+  AFolderTypes: TStrings);
+var
+  Ini: TIniFile;
+begin
+  if Trim(AName) = '' then
+    Exit;
+  try
+    TDirectory.CreateDirectory(ConfigFolder);
+    Ini := TIniFile.Create(ProfilesFileName);
+    try
+      Ini.WriteString(AName, 'FileTypes', AFileTypes.CommaText);
+      Ini.WriteString(AName, 'FolderTypes', AFolderTypes.CommaText);
+    finally
+      Ini.Free;
+    end;
+  except
+  end;
+end;
+
+{ TProjectSettings }
+
+constructor TProjectSettings.Create;
+begin
+  inherited Create;
+  FRemoteUrl := '';
+  FRemoteBranch := 'main';
+  FFileTypes := TStringList.Create;
+  FFolderTypes := TStringList.Create;
+end;
+
+destructor TProjectSettings.Destroy;
+begin
+  FFileTypes.Free;
+  FFolderTypes.Free;
+  inherited;
+end;
+
+procedure TProjectSettings.Assign(ASource: TProjectSettings);
+begin
+  if ASource = nil then
+    Exit;
+  FRemoteUrl := ASource.FRemoteUrl;
+  FRemoteBranch := ASource.FRemoteBranch;
+  FFileTypes.Assign(ASource.FFileTypes);
+  FFolderTypes.Assign(ASource.FFolderTypes);
+end;
+
+procedure TProjectSettings.Load(const ARoot: string);
+var
+  Ini: TIniFile;
+  LFile: string;
+begin
+  FRemoteUrl := '';
+  FRemoteBranch := 'main';
+  FFileTypes.Clear;
+  FFolderTypes.Clear;
+  if ARoot = '' then
+    Exit;
+  LFile := ExistingProjectConfigFileName(ARoot);
+  if not TFile.Exists(LFile) then
+  begin
+    // Migración única desde la configuración global de versiones anteriores.
+    if TFile.Exists(SettingsFileName) then
+    try
+      Ini := TIniFile.Create(SettingsFileName);
+      try
+        FRemoteUrl := Ini.ReadString('Remote', 'Url', '');
+        FRemoteBranch := Ini.ReadString('Remote', 'Branch', 'main');
+        FFileTypes.CommaText := Ini.ReadString('Scan', 'FileTypes', '');
+        FFolderTypes.CommaText := Ini.ReadString('Scan', 'FolderTypes', '');
+      finally
+        Ini.Free;
+      end;
+    except
+    end;
+    Exit;
+  end;
+  try
+    Ini := TIniFile.Create(LFile);
+    try
+      FRemoteUrl := Ini.ReadString('Remote', 'Url', '');
+      FRemoteBranch := Ini.ReadString('Remote', 'Branch', 'main');
+      FFileTypes.CommaText := Ini.ReadString('Scan', 'FileTypes', '');
+      FFolderTypes.CommaText := Ini.ReadString('Scan', 'FolderTypes', '');
+    finally
+      Ini.Free;
+    end;
+  except
+  end;
+end;
+
+procedure TProjectSettings.Save(const ARoot: string);
+var
+  Ini: TIniFile;
+  LFile, LRoot: string;
+begin
+  if ARoot = '' then
+    Exit;
+  try
+    LFile := ProjectConfigFileName(ARoot);
+    Ini := TIniFile.Create(LFile);
+    try
+      Ini.WriteString('Remote', 'Url', FRemoteUrl);
+      Ini.WriteString('Remote', 'Branch', FRemoteBranch);
+      Ini.WriteString('Scan', 'FileTypes', FFileTypes.CommaText);
+      Ini.WriteString('Scan', 'FolderTypes', FFolderTypes.CommaText);
+    finally
+      Ini.Free;
+    end;
+    LRoot := RootProjectConfigFileName(ARoot);
+    if (LFile <> LRoot) and TFile.Exists(LRoot) then
+      TFile.Delete(LRoot);
+  except
+  end;
+end;
+
 { TSettingsForm }
 
 type
   TSettingsForm = class(TForm)
   private
     FSource: TAppSettings;
+    FProjSource: TProjectSettings;
     FWork: TAppSettings;
+    FProj: TProjectSettings;
     FRoot: string;
+    FSuppressProfile: Boolean;
     FOpacityBar: TTrackBar;
     FOpacityLabel: TLabel;
     FFontCombo: TComboEdit;
@@ -346,6 +539,8 @@ type
     FRemoteEdit: TEdit;
     FBranchEdit: TEdit;
     FContextCheck: TCheckBox;
+    FProfileCombo: TComboBox;
+    FProfileInfo: TLabel;
     FExtAll: TStringList;
     FFolderAll: TStringList;
     FExtChecks: TStringList;
@@ -368,9 +563,12 @@ type
     procedure ListFontChanged(Sender: TObject);
     procedure UpdateFontSizeLabel;
     procedure UpdateListFontSizeLabel;
+    procedure ReloadProfiles(const ASelect: string);
+    procedure ProfileSelected(Sender: TObject);
+    procedure BtnSaveProfileClick(Sender: TObject);
   public
-    constructor Create(AOwner: TComponent; ASettings: TAppSettings;
-      const ARoot: string); reintroduce;
+    constructor Create(AOwner: TComponent; AGlobal: TAppSettings;
+      AProject: TProjectSettings; const ARoot: string); reintroduce;
     destructor Destroy; override;
   end;
 
@@ -500,7 +698,7 @@ end;
 procedure TSettingsForm.BuildUI;
 var
   LMain, LButtons, LLeft, LRight, LExtPanel,
-  LFoldPanel, LExtHeader, LFoldHeader: TLayout;
+  LFoldPanel, LExtHeader, LFoldHeader, LProfileBar: TLayout;
   LBottom: TRectangle;
 begin
   Caption := 'Configuraci'#$F3'n - Sapiem GIT Tool';
@@ -632,14 +830,14 @@ begin
   FFormatCombo.Items.Add('yyyy-mm-dd hh:nn:ss');
   FFormatCombo.Text := FWork.TimestampFormat;
 
-  NewLabel(LLeft, 'URL del servidor remoto (origin):', 18, 328, C_TEXT_DIM);
+  NewLabel(LLeft, 'URL del servidor remoto (origin) [proyecto]:', 18, 328, C_TEXT_DIM);
   FRemoteEdit := NewEdit(LLeft, 18, 352, 388);
-  FRemoteEdit.Text := FWork.RemoteUrl;
+  FRemoteEdit.Text := FProj.RemoteUrl;
   FRemoteEdit.TextPrompt := 'https://servidor/repositorio.git';
 
-  NewLabel(LLeft, 'Rama remota por defecto:', 18, 396, C_TEXT_DIM);
+  NewLabel(LLeft, 'Rama remota por defecto [proyecto]:', 18, 396, C_TEXT_DIM);
   FBranchEdit := NewEdit(LLeft, 18, 420, 388);
-  FBranchEdit.Text := FWork.RemoteBranch;
+  FBranchEdit.Text := FProj.RemoteBranch;
   FBranchEdit.TextPrompt := 'main';
 
   FContextCheck := TCheckBox.Create(LLeft);
@@ -656,6 +854,27 @@ begin
 
   with NewButton(LLeft, 'Volver a escanear la carpeta', 18, 502, 240) do
     OnClick := ReloadTypes;
+
+  // Barra de perfiles (global): elegir un perfil predefinido o salvar el actual.
+  LProfileBar := TLayout.Create(LRight);
+  LProfileBar.Parent := LRight;
+  LProfileBar.Align := TAlignLayout.Top;
+  LProfileBar.Height := 56;
+
+  NewLabel(LProfileBar, 'Perfil de archivos:', 0, 12, C_TEXT_DIM);
+  FProfileCombo := TComboBox.Create(LProfileBar);
+  FProfileCombo.Parent := LProfileBar;
+  FProfileCombo.Position.X := 130;
+  FProfileCombo.Position.Y := 4;
+  FProfileCombo.Width := 215;
+  FProfileCombo.Height := 32;
+  FProfileCombo.OnChange := ProfileSelected;
+
+  with NewButton(LProfileBar, 'Salvar', 356, 3, 100, True) do
+    OnClick := BtnSaveProfileClick;
+
+  FProfileInfo := NewLabel(LProfileBar, '', 130, 38, C_TEXT_DIM);
+  FProfileInfo.TextSettings.Font.Size := 9;
 
   LExtPanel := TLayout.Create(LRight);
   LExtPanel.Parent := LRight;
@@ -700,8 +919,9 @@ begin
   FExtAll := TStringList.Create;
   FFolderAll := TStringList.Create;
   ScanProjectTypes(FRoot, FExtAll, FFolderAll);
-  PopulateChecks(FExtHost, FExtAll, FWork.FileTypes);
-  PopulateChecks(FFolderHost, FFolderAll, FWork.FolderTypes);
+  PopulateChecks(FExtHost, FExtAll, FProj.FileTypes);
+  PopulateChecks(FFolderHost, FFolderAll, FProj.FolderTypes);
+  ReloadProfiles('');
   UpdateOpacityLabel;
   UpdateFontSizeLabel;
   UpdateListFontSizeLabel;
@@ -783,6 +1003,75 @@ begin
       ADest.Add(LChecks[I]);
 end;
 
+procedure TSettingsForm.ReloadProfiles(const ASelect: string);
+var
+  I: Integer;
+begin
+  FSuppressProfile := True;
+  try
+    FProfileCombo.Items.Clear;
+    FSource.GetProfileNames(FProfileCombo.Items);
+    I := FProfileCombo.Items.IndexOf(ASelect);
+    if I >= 0 then
+      FProfileCombo.ItemIndex := I
+    else
+      FProfileCombo.ItemIndex := -1;
+  finally
+    FSuppressProfile := False;
+  end;
+end;
+
+procedure TSettingsForm.ProfileSelected(Sender: TObject);
+var
+  I: Integer;
+  LName: string;
+  LExt, LFold: TStringList;
+begin
+  if FSuppressProfile then
+    Exit;
+  I := FProfileCombo.ItemIndex;
+  if I < 0 then
+    Exit;
+  LName := FProfileCombo.Items[I];
+  LExt := TStringList.Create;
+  LFold := TStringList.Create;
+  try
+    if not FSource.LoadProfile(LName, LExt, LFold) then
+      Exit;
+    PopulateChecks(FExtHost, FExtAll, LExt);
+    PopulateChecks(FFolderHost, FFolderAll, LFold);
+    FProfileInfo.Text := 'Perfil aplicado: ' + LName;
+  finally
+    LExt.Free;
+    LFold.Free;
+  end;
+end;
+
+procedure TSettingsForm.BtnSaveProfileClick(Sender: TObject);
+var
+  LName: string;
+  LExt, LFold: TStringList;
+begin
+  if not AskParameter(Self, 'Guardar perfil de archivos',
+    'Nombre del perfil (Ej. Delphi proyecto, Python proyecto):', '', LName) then
+    Exit;
+  LName := Trim(LName);
+  if LName = '' then
+    Exit;
+  LExt := TStringList.Create;
+  LFold := TStringList.Create;
+  try
+    CollectChecks(FExtHost, LExt);
+    CollectChecks(FFolderHost, LFold);
+    FSource.SaveProfile(LName, LExt, LFold);
+    ReloadProfiles(LName);
+    FProfileInfo.Text := 'Perfil guardado: ' + LName;
+  finally
+    LExt.Free;
+    LFold.Free;
+  end;
+end;
+
 procedure TSettingsForm.UpdateOpacityLabel;
 begin
   FOpacityLabel.Text := 'Opacidad de la ventana: ' +
@@ -822,12 +1111,12 @@ end;
 
 procedure TSettingsForm.ReloadTypes(Sender: TObject);
 begin
-  CollectChecks(FExtHost, FWork.FileTypes);
-  CollectChecks(FFolderHost, FWork.FolderTypes);
+  CollectChecks(FExtHost, FProj.FileTypes);
+  CollectChecks(FFolderHost, FProj.FolderTypes);
   FWork.Opacity := Round(FOpacityBar.Value);
   ScanProjectTypes(FRoot, FExtAll, FFolderAll);
-  PopulateChecks(FExtHost, FExtAll, FWork.FileTypes);
-  PopulateChecks(FFolderHost, FFolderAll, FWork.FolderTypes);
+  PopulateChecks(FExtHost, FExtAll, FProj.FileTypes);
+  PopulateChecks(FFolderHost, FFolderAll, FProj.FolderTypes);
 end;
 
 procedure TSettingsForm.BtnCancelClick(Sender: TObject);
@@ -837,14 +1126,14 @@ end;
 
 procedure TSettingsForm.BtnSaveClick(Sender: TObject);
 begin
-  CollectChecks(FExtHost, FWork.FileTypes);
-  CollectChecks(FFolderHost, FWork.FolderTypes);
+  CollectChecks(FExtHost, FProj.FileTypes);
+  CollectChecks(FFolderHost, FProj.FolderTypes);
   FWork.Opacity := Round(FOpacityBar.Value);
   FWork.AppendTimestamp := FTimestampCheck.IsChecked;
   if Trim(FFormatCombo.Text) <> '' then
     FWork.TimestampFormat := Trim(FFormatCombo.Text);
-  FWork.RemoteUrl := Trim(FRemoteEdit.Text);
-  FWork.RemoteBranch := Trim(FBranchEdit.Text);
+  FProj.RemoteUrl := Trim(FRemoteEdit.Text);
+  FProj.RemoteBranch := Trim(FBranchEdit.Text);
   FWork.ContextMenu := FContextCheck.IsChecked;
   if Trim(FFontCombo.Text) <> '' then
     FWork.FontName := Trim(FFontCombo.Text);
@@ -853,19 +1142,23 @@ begin
     FWork.ListFontName := Trim(FListFontCombo.Text);
   FWork.ListFontSize := Round(FListFontSizeBar.Value);
   FSource.Assign(FWork);
+  FProjSource.Assign(FProj);
   ModalResult := mrOk;
 end;
 
-constructor TSettingsForm.Create(AOwner: TComponent; ASettings: TAppSettings;
-  const ARoot: string);
+constructor TSettingsForm.Create(AOwner: TComponent; AGlobal: TAppSettings;
+  AProject: TProjectSettings; const ARoot: string);
 begin
   inherited CreateNew(AOwner);
-  FSource := ASettings;
+  FSource := AGlobal;
+  FProjSource := AProject;
   FRoot := ARoot;
   FExtChecks := TStringList.Create;
   FFolderChecks := TStringList.Create;
   FWork := TAppSettings.Create;
-  FWork.Assign(ASettings);
+  FWork.Assign(AGlobal);
+  FProj := TProjectSettings.Create;
+  FProj.Assign(AProject);
   BuildUI;
 end;
 
@@ -874,15 +1167,16 @@ begin
   FExtChecks.Free;
   FFolderChecks.Free;
   FWork.Free;
+  FProj.Free;
   inherited;
 end;
 
-function ShowSettingsDialog(AOwner: TComponent; ASettings: TAppSettings;
-  const ARoot: string): Boolean;
+function ShowSettingsDialog(AOwner: TComponent; AGlobal: TAppSettings;
+  AProject: TProjectSettings; const ARoot: string): Boolean;
 var
   LForm: TSettingsForm;
 begin
-  LForm := TSettingsForm.Create(AOwner, ASettings, ARoot);
+  LForm := TSettingsForm.Create(AOwner, AGlobal, AProject, ARoot);
   try
     Result := LForm.ShowModal = mrOk;
   finally

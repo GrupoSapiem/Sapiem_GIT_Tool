@@ -5,10 +5,12 @@ interface
 uses
   System.SysUtils, System.Classes, System.Types, System.UITypes,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Layouts, FMX.StdCtrls,
-  FMX.ListBox, FMX.Objects, FMX.Graphics, FMX.Menus,
+  FMX.ListBox, FMX.Objects, FMX.Graphics, FMX.Menus, FMX.Edit,
   SettingsUnit, GitRunner, ThemeUnit;
 
 type
+  TCommandGroup = (cgGeneral, cgLocal, cgRemote);
+
   TCommandInfo = record
     Name: string;
     Description: string;
@@ -18,11 +20,13 @@ type
     Dangerous: Boolean;
     RefreshAfter: Boolean;
     UseScanFilter: Boolean;
+    Group: TCommandGroup;
   end;
 
   TMainForm = class(TForm)
   private
     FSettings: TAppSettings;
+    FProject: TProjectSettings;
     FStyleBook: TStyleBook;
     FRoot: string;
     FCommands: TArray<TCommandInfo>;
@@ -43,6 +47,7 @@ type
     FCommandList: TListBox;
     FCommitList: TListBox;
     FHelpList: TListBox;
+    FCommandEdit: TEdit;
     FTerminal: TListBox;
     FBtnMin: TFlatButton;
     FBtnMax: TFlatButton;
@@ -80,8 +85,9 @@ type
     procedure CopyTerminalAllClick(Sender: TObject);
     procedure AddCommand(const AName, ADescription, AArgsTemplate, AToken,
       APrompt: string; ADangerous, ARefreshAfter: Boolean;
-      AUseScanFilter: Boolean = False);
+      AUseScanFilter: Boolean = False; AGroup: TCommandGroup = cgGeneral);
     procedure PopulateCommands;
+    function SelectedCommandIndex: Integer;
     procedure LoadRoot(const ADirectory: string);
     procedure RefreshCommits;
     procedure ParseCommits(const AText: string);
@@ -90,6 +96,8 @@ type
     function BuildArgs(const ACmd: TCommandInfo;
       const AParamValue: string): TArray<string>;
     function BuildDisplay(const AArgs: TArray<string>): string;
+    function BuildPreview(const ACmd: TCommandInfo): string;
+    function ParseCommandArgs(const AText: string): TArray<string>;
     function ParamDefault(const ACmd: TCommandInfo): string;
     procedure ExecuteGit(const AArgs: TArray<string>; AVisible: Boolean;
       const AOnText: TTextEvent; const AOnDone: TExitEvent);
@@ -106,6 +114,8 @@ type
     procedure CommandListChange(Sender: TObject);
     procedure CommandListClick(Sender: TObject);
     procedure CommandListKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure CommandEditKeyDown(Sender: TObject; var Key: Word;
       var KeyChar: Char; Shift: TShiftState);
     procedure CommitListChange(Sender: TObject);
     procedure CommitListClick(Sender: TObject);
@@ -130,6 +140,7 @@ type
     procedure EnableNativeResize;
   public
     constructor Create(AOwner: TComponent); override;
+    destructor Destroy; override;
   end;
 
 implementation
@@ -142,6 +153,20 @@ uses
   , FMX.Platform.Win, Winapi.Windows, Winapi.Messages, Winapi.CommCtrl,
     Winapi.Dwmapi
 {$ENDIF};
+
+function CommandGroupTitle(AGroup: TCommandGroup): string;
+begin
+  case AGroup of
+    cgGeneral:
+      Result := 'GENERALES';
+    cgLocal:
+      Result := 'GIT LOCAL';
+    cgRemote:
+      Result := 'GIT REMOTO';
+  else
+    Result := '';
+  end;
+end;
 
 procedure SetAppClipboard(const AText: string);
 var
@@ -419,6 +444,7 @@ begin
   inherited CreateNew(AOwner);
   FSettings := TAppSettings.Create;
   FSettings.Load;
+  FProject := TProjectSettings.Create;
   FCommitHashes := TStringList.Create;
   FCommitAuthors := TStringList.Create;
   FCommitDates := TStringList.Create;
@@ -447,6 +473,17 @@ begin
   if LStart = '' then
     LStart := GetCurrentDir;
   LoadRoot(LStart);
+end;
+
+destructor TMainForm.Destroy;
+begin
+  FSettings.Free;
+  FProject.Free;
+  FCommitHashes.Free;
+  FCommitAuthors.Free;
+  FCommitDates.Free;
+  FCommitSubjects.Free;
+  inherited;
 end;
 
 procedure TMainForm.BuildStyleBook;
@@ -623,9 +660,10 @@ procedure TMainForm.BuildBody;
 var
   LLeft: TRectangle;
   LRight, LCenter, LCommitButtons, LCommitTools,
-  LTerminalHeader, LTerminalTools: TLayout;
+  LTerminalHeader, LTerminalTools, LCommandBar: TLayout;
   LHelpPanel, LCommitPanel, LTerminalPanel: TRectangle;
   LSplit1, LSplit2: TSplitter;
+  LCmdCaption: TLabel;
 begin
   LLeft := NewPanel(Self, FBody, 8);
   LLeft.Align := TAlignLayout.Left;
@@ -657,17 +695,39 @@ begin
 
   LHelpPanel := NewPanel(Self, LRight, 8);
   LHelpPanel.Align := TAlignLayout.Right;
-  LHelpPanel.Width := 328;
+  LHelpPanel.Width := 360;
   LHelpPanel.Margins.Left := 8;
 
   FHelpHeader := NewLabel(Self, LHelpPanel, 'Ayuda del comando', 14, 9, 0, C_TEXT);
   FHelpHeader.TextSettings.Font.Style := [TFontStyle.fsBold];
 
+  LCommandBar := TLayout.Create(Self);
+  LCommandBar.Parent := LHelpPanel;
+  LCommandBar.Align := TAlignLayout.Top;
+  LCommandBar.Margins.Left := 10;
+  LCommandBar.Margins.Top := 34;
+  LCommandBar.Margins.Right := 10;
+  LCommandBar.Height := 62;
+
+  LCmdCaption := NewLabel(Self, LCommandBar, 'Comando (editable):', 0, 0, 0,
+    C_TEXT_DIM);
+  LCmdCaption.Align := TAlignLayout.Top;
+  LCmdCaption.Height := 20;
+  LCmdCaption.TextSettings.VertAlign := TTextAlign.Center;
+
+  FCommandEdit := TEdit.Create(Self);
+  FCommandEdit.Parent := LCommandBar;
+  FCommandEdit.Align := TAlignLayout.Client;
+  FCommandEdit.Margins.Top := 2;
+  FCommandEdit.Text := '';
+  FCommandEdit.TextPrompt := 'Seleccione un comando...';
+  FCommandEdit.OnKeyDown := CommandEditKeyDown;
+
   FHelpList := TListBox.Create(Self);
   FHelpList.Parent := LHelpPanel;
   FHelpList.Align := TAlignLayout.Client;
   FHelpList.Margins.Left := 8;
-  FHelpList.Margins.Top := 36;
+  FHelpList.Margins.Top := 6;
   FHelpList.Margins.Right := 8;
   FHelpList.Margins.Bottom := 8;
   FHelpList.ItemHeight := 20;
@@ -867,6 +927,14 @@ begin
   FStatusLabel.TextSettings.Font.Size := LBase - 1;
   FCommitDetail.TextSettings.Font.Size := LBase - 1;
 
+  if FCommandEdit <> nil then
+  begin
+    FCommandEdit.StyledSettings := FCommandEdit.StyledSettings -
+      [TStyledSetting.Family, TStyledSetting.Size];
+    FCommandEdit.TextSettings.Font.Family := FSettings.ListFontName;
+    FCommandEdit.TextSettings.Font.Size := FSettings.ListFontSize;
+  end;
+
   ApplyListFonts;
   UpdateCommandHelp;
 end;
@@ -946,7 +1014,7 @@ end;
 
 procedure TMainForm.AddCommand(const AName, ADescription, AArgsTemplate,
   AToken, APrompt: string; ADangerous, ARefreshAfter: Boolean;
-  AUseScanFilter: Boolean);
+  AUseScanFilter: Boolean; AGroup: TCommandGroup);
 var
   L: Integer;
 begin
@@ -960,119 +1028,149 @@ begin
   FCommands[L].Dangerous := ADangerous;
   FCommands[L].RefreshAfter := ARefreshAfter;
   FCommands[L].UseScanFilter := AUseScanFilter;
+  FCommands[L].Group := AGroup;
 end;
 
 procedure TMainForm.PopulateCommands;
 var
-  I, J: Integer;
-  LItem: TListBoxItem;
-  LTemp: TCommandInfo;
+  I: Integer;
+  LItem, LHeader: TListBoxItem;
+  LCurrentGroup: TCommandGroup;
+  LHasGroup: Boolean;
 begin
+  // --- Generales ---
   AddCommand('Estado del repositorio',
     'Muestra el estado actual del repositorio: archivos modificados, preparados y sin seguimiento.',
-    'status', '', '', False, False);
+    'status', '', '', False, False, False, cgGeneral);
   AddCommand('Ver diferencias',
     'Muestra los cambios que aún no han sido preparados (working tree frente al índice).',
-    'diff', '', '', False, False);
+    'diff', '', '', False, False, False, cgGeneral);
   AddCommand('Ver diferencias preparadas',
     'Muestra los cambios que ya han sido añadidos al índice (staging area).',
-    'diff --cached', '', '', False, False);
-  AddCommand('Añadir todos los cambios',
-    'Prepara todos los cambios del árbol de trabajo para el próximo commit (git add -A).',
-    'add -A', '', '', False, False);
-  AddCommand('Añadir solo tipos marcados',
-    'Prepara únicamente los tipos de archivo y carpetas marcados en Configuración; el resto se ignora.',
-    'add --', '', '', False, False, True);
-  AddCommand('Commit con mensaje',
-    'Crea un commit con los cambios preparados. Se pedirá el mensaje y, si está configurado, se añadirá fecha y hora.',
-    'commit -m {msg}', 'msg', 'Mensaje del commit:', False, True);
-  AddCommand('Commit vacío',
-    'Crea un commit sin cambios. Útil para marcar un hito o registrar una nota.',
-    'commit --allow-empty -m {msg}', 'msg', 'Mensaje del commit:', False, True);
+    'diff --cached', '', '', False, False, False, cgGeneral);
   AddCommand('Historial reciente',
     'Muestra los últimos 25 commits en formato compacto con grafo y referencias.',
-    'log --oneline --graph --decorate -25', '', '', False, False);
-  AddCommand('Deshacer último commit (suave)',
-    'Deshace el último commit conservando los cambios en el árbol de trabajo (git reset --soft HEAD~1).',
-    'reset --soft HEAD~1', '', '', False, True);
-  AddCommand('Descartar último commit (duro)',
-    'Elimina el último commit y descarta de forma permanente sus cambios (git reset --hard HEAD~1).',
-    'reset --hard HEAD~1', '', '', True, True);
+    'log --oneline --graph --decorate -25', '', '', False, False, False, cgGeneral);
   AddCommand('Listar ramas',
     'Muestra todas las ramas locales y remotas.',
-    'branch -a', '', '', False, False);
-  AddCommand('Crear y cambiar de rama',
-    'Crea una nueva rama y cambia a ella (git checkout -b).',
-    'checkout -b {branch}', 'branch', 'Nombre de la nueva rama:', False, True);
-  AddCommand('Cambiar de rama',
-    'Cambia a una rama existente (git checkout).',
-    'checkout {branch}', 'branch', 'Nombre de la rama:', False, True);
-  AddCommand('Fusionar rama',
-    'Fusiona la rama indicada en la rama actual (git merge).',
-    'merge {branch}', 'branch', 'Rama a fusionar:', True, True);
+    'branch -a', '', '', False, False, False, cgGeneral);
   AddCommand('Inicializar repositorio',
     'Crea un repositorio Git en la carpeta actual (git init).',
-    'init', '', '', False, True);
+    'init', '', '', False, True, False, cgGeneral);
   AddCommand('Marcar carpeta como segura',
     'Registra la carpeta actual como segura para Git. Útil cuando Git informa "detected dubious ownership" o "safe.directory".',
     'config --global --add safe.directory {path}', 'path',
-    'Ruta de la carpeta a marcar como segura:', False, False);
+    'Ruta de la carpeta a marcar como segura:', False, False, False, cgGeneral);
+
+  // --- Git local ---
+  AddCommand('Añadir todos los cambios',
+    'Prepara todos los cambios del árbol de trabajo para el próximo commit (git add -A).',
+    'add -A', '', '', False, False, False, cgLocal);
+  AddCommand('Añadir solo tipos marcados',
+    'Prepara únicamente los tipos de archivo y carpetas marcados en Configuración; el resto se ignora.',
+    'add --', '', '', False, False, True, cgLocal);
+  AddCommand('Commit con mensaje',
+    'Crea un commit con los cambios preparados. Puede editar el mensaje y, si está configurado, se añadirá fecha y hora.',
+    'commit -m {msg}', 'msg', 'Mensaje del commit:', False, True, False, cgLocal);
+  AddCommand('Commit vacío',
+    'Crea un commit sin cambios. Útil para marcar un hito o registrar una nota.',
+    'commit --allow-empty -m {msg}', 'msg', 'Mensaje del commit:', False, True,
+    False, cgLocal);
+  AddCommand('Deshacer último commit (suave)',
+    'Deshace el último commit conservando los cambios en el árbol de trabajo (git reset --soft HEAD~1).',
+    'reset --soft HEAD~1', '', '', False, True, False, cgLocal);
+  AddCommand('Descartar último commit (duro)',
+    'Elimina el último commit y descarta de forma permanente sus cambios (git reset --hard HEAD~1).',
+    'reset --hard HEAD~1', '', '', True, True, False, cgLocal);
+  AddCommand('Crear y cambiar de rama',
+    'Crea una nueva rama y cambia a ella (git checkout -b).',
+    'checkout -b {branch}', 'branch', 'Nombre de la nueva rama:', False, True,
+    False, cgLocal);
+  AddCommand('Cambiar de rama',
+    'Cambia a una rama existente (git checkout).',
+    'checkout {branch}', 'branch', 'Nombre de la rama:', False, True, False,
+    cgLocal);
+  AddCommand('Fusionar rama',
+    'Fusiona la rama indicada en la rama actual (git merge).',
+    'merge {branch}', 'branch', 'Rama a fusionar:', True, True, False, cgLocal);
+
+  // --- Git remoto ---
   AddCommand('Ver remotos',
     'Muestra los repositorios remotos configurados y sus URL.',
-    'remote -v', '', '', False, False);
+    'remote -v', '', '', False, False, False, cgRemote);
   AddCommand('Configurar remoto origin',
     'Añade el remoto "origin" con la URL indicada (git remote add origin).',
-    'remote add origin {url}', 'url', 'URL del repositorio remoto:', False, False);
+    'remote add origin {url}', 'url', 'URL del repositorio remoto:', False,
+    False, False, cgRemote);
   AddCommand('Cambiar URL del remoto',
     'Cambia la URL del remoto "origin" (git remote set-url origin).',
-    'remote set-url origin {url}', 'url', 'Nueva URL del repositorio remoto:', False, False);
+    'remote set-url origin {url}', 'url', 'Nueva URL del repositorio remoto:',
+    False, False, False, cgRemote);
   AddCommand('Descargar cambios (fetch)',
     'Descarga las referencias de todos los remotos sin fusionar cambios (git fetch --all --prune).',
-    'fetch --all --prune', '', '', False, False);
+    'fetch --all --prune', '', '', False, False, False, cgRemote);
   AddCommand('Traer cambios (pull)',
     'Descarga y fusiona los cambios de la rama remota indicada (git pull origin).',
-    'pull origin {branch}', 'branch', 'Rama remota:', False, True);
+    'pull origin {branch}', 'branch', 'Rama remota:', False, True, False,
+    cgRemote);
   AddCommand('Subir cambios (push)',
     'Envía los commits locales a la rama remota indicada (git push origin).',
-    'push origin {branch}', 'branch', 'Rama remota:', False, False);
+    'push origin {branch}', 'branch', 'Rama remota:', False, False, False,
+    cgRemote);
   AddCommand('Subir y vincular rama',
     'Envía la rama actual al remoto y la vincula como upstream (git push -u origin).',
-    'push -u origin {branch}', 'branch', 'Rama a vincular:', False, False);
-
-  for I := 1 to High(FCommands) do
-  begin
-    LTemp := FCommands[I];
-    J := I - 1;
-    while (J >= 0) and (AnsiCompareText(FCommands[J].Name, LTemp.Name) > 0) do
-    begin
-      FCommands[J + 1] := FCommands[J];
-      Dec(J);
-    end;
-    FCommands[J + 1] := LTemp;
-  end;
+    'push -u origin {branch}', 'branch', 'Rama a vincular:', False, False,
+    False, cgRemote);
 
   FCommandList.BeginUpdate;
   try
+    FCommandList.Clear;
+    LHasGroup := False;
+    LCurrentGroup := cgGeneral;
     for I := 0 to High(FCommands) do
     begin
+      if (not LHasGroup) or (FCommands[I].Group <> LCurrentGroup) then
+      begin
+        LCurrentGroup := FCommands[I].Group;
+        LHasGroup := True;
+        LHeader := TListBoxItem.Create(FCommandList);
+        LHeader.Parent := FCommandList;
+        LHeader.Text := CommandGroupTitle(LCurrentGroup);
+        LHeader.Selectable := False;
+        LHeader.HitTest := False;
+        LHeader.Tag := -1;
+        ApplyListItemFont(LHeader);
+        LHeader.TextSettings.Font.Style := [TFontStyle.fsBold];
+        LHeader.TextSettings.FontColor := C_ACCENT_LIGHT;
+      end;
       LItem := TListBoxItem.Create(FCommandList);
       LItem.Parent := FCommandList;
       LItem.Text := FCommands[I].Name;
       LItem.Tag := I;
       ApplyListItemFont(LItem);
       LItem.TextSettings.FontColor := C_TEXT;
-      if (Pos('remote', FCommands[I].ArgsTemplate) > 0) or
-        (Pos('origin', FCommands[I].ArgsTemplate) > 0) or
-        (Pos('fetch', FCommands[I].ArgsTemplate) > 0) or
-        (Pos('pull', FCommands[I].ArgsTemplate) > 0) or
-        (Pos('push', FCommands[I].ArgsTemplate) > 0) then
-        LItem.TextSettings.Font.Style := [TFontStyle.fsItalic];
     end;
   finally
     FCommandList.EndUpdate;
   end;
   ApplyCommandColors;
   FCommandList.ItemIndex := -1;
+end;
+
+function TMainForm.SelectedCommandIndex: Integer;
+var
+  LIdx: Integer;
+  LItem: TListBoxItem;
+begin
+  Result := -1;
+  LIdx := FCommandList.ItemIndex;
+  if (LIdx < 0) or (LIdx >= FCommandList.Items.Count) then
+    Exit;
+  LItem := FCommandList.ListItems[LIdx];
+  if LItem = nil then
+    Exit;
+  if (LItem.Tag >= 0) and (LItem.Tag <= High(FCommands)) then
+    Result := LItem.Tag;
 end;
 
 procedure TMainForm.LoadRoot(const ADirectory: string);
@@ -1084,9 +1182,11 @@ begin
   end;
   FRoot := TPath.GetFullPath(ADirectory);
   FSettings.LastFolder := FRoot;
+  FProject.Load(FRoot);
   FFolderPathLabel.Text := FRoot;
   AppendTerminal(sLineBreak + '== Repositorio: ' + FRoot + ' ==' + sLineBreak);
   RefreshCommits;
+  UpdateCommandHelp;
 end;
 
 procedure TMainForm.RefreshCommits;
@@ -1191,9 +1291,9 @@ end;
 function TMainForm.ParamDefault(const ACmd: TCommandInfo): string;
 begin
   if ACmd.Token = 'branch' then
-    Result := FSettings.RemoteBranch
+    Result := FProject.RemoteBranch
   else if ACmd.Token = 'url' then
-    Result := FSettings.RemoteUrl
+    Result := FProject.RemoteUrl
   else if ACmd.Token = 'path' then
     Result := FRoot
   else
@@ -1212,18 +1312,18 @@ begin
   begin
     LPatterns := TStringList.Create;
     try
-      for I := 0 to FSettings.FileTypes.Count - 1 do
+      for I := 0 to FProject.FileTypes.Count - 1 do
       begin
-        LValue := FSettings.FileTypes[I];
+        LValue := FProject.FileTypes[I];
         if LValue = '' then
           Continue;
         if LValue[1] <> '*' then
           LValue := '*' + LValue;
         LPatterns.Add(LValue);
       end;
-      for I := 0 to FSettings.FolderTypes.Count - 1 do
+      for I := 0 to FProject.FolderTypes.Count - 1 do
       begin
-        LValue := FSettings.FolderTypes[I];
+        LValue := FProject.FolderTypes[I];
         if LValue = '' then
           Continue;
         if LValue[Length(LValue)] <> '/' then
@@ -1231,13 +1331,14 @@ begin
         LPatterns.Add(LValue);
       end;
       LCount := LPatterns.Count;
-      SetLength(Result, 4 + LCount);
+      SetLength(Result, 5 + LCount);
       Result[0] := 'add';
       Result[1] := '--';
       for I := 0 to LCount - 1 do
         Result[I + 2] := LPatterns[I];
       Result[2 + LCount] := ':(exclude)__history/**';
       Result[3 + LCount] := ':(exclude)__recovery/**';
+      Result[4 + LCount] := ':(exclude).sapiemgit.ini';
     finally
       LPatterns.Free;
     end;
@@ -1245,8 +1346,8 @@ begin
   end;
 
   LMsg := '';
-  LBranch := FSettings.RemoteBranch;
-  LUrl := FSettings.RemoteUrl;
+  LBranch := FProject.RemoteBranch;
+  LUrl := FProject.RemoteUrl;
   LPath := FRoot;
   if ACmd.Token = 'msg' then
     LMsg := AParamValue
@@ -1270,11 +1371,77 @@ begin
   end;
 end;
 
+function TMainForm.BuildPreview(const ACmd: TCommandInfo): string;
+var
+  LParam: string;
+begin
+  LParam := ParamDefault(ACmd);
+  if (ACmd.Token = 'msg') and FSettings.AppendTimestamp and
+    (Trim(FSettings.TimestampFormat) <> '') then
+    LParam := FormatCommitStamp(FSettings.TimestampFormat, Now);
+  Result := BuildDisplay(BuildArgs(ACmd, LParam));
+end;
+
+function TMainForm.ParseCommandArgs(const AText: string): TArray<string>;
+var
+  I, LCount: Integer;
+  LToken, LText: string;
+  LInQuote, LHasChar: Boolean;
+  LParts: TArray<string>;
+  LTemp: string;
+begin
+  SetLength(LParts, 0);
+  LCount := 0;
+  LToken := '';
+  LInQuote := False;
+  LHasChar := False;
+  LText := Trim(AText);
+  for I := 1 to Length(LText) do
+  begin
+    if LText[I] = '"' then
+    begin
+      LInQuote := not LInQuote;
+      LHasChar := True;
+      Continue;
+    end;
+    if (LText[I] = ' ') and (not LInQuote) then
+    begin
+      if LHasChar then
+      begin
+        SetLength(LParts, LCount + 1);
+        LParts[LCount] := LToken;
+        Inc(LCount);
+        LToken := '';
+        LHasChar := False;
+      end;
+      Continue;
+    end;
+    LToken := LToken + LText[I];
+    LHasChar := True;
+  end;
+  if LHasChar then
+  begin
+    SetLength(LParts, LCount + 1);
+    LParts[LCount] := LToken;
+    Inc(LCount);
+  end;
+  if (LCount > 0) and (LParts[0].ToLower = 'git') then
+  begin
+    for I := 1 to LCount - 1 do
+    begin
+      LTemp := LParts[I];
+      LParts[I - 1] := LTemp;
+    end;
+    SetLength(LParts, LCount - 1);
+  end;
+  Result := LParts;
+end;
+
 procedure TMainForm.ExecuteSelectedCommand;
 var
   LIdx: Integer;
   LCmd: TCommandInfo;
-  LParam, LMsg, LDisplay, LStamp: string;
+  LText, LDisplay, LMsg: string;
   LArgs: TArray<string>;
 begin
   if FRunBusy then
@@ -1282,46 +1449,34 @@ begin
     AppendTerminal('Hay un comando en ejecución. Espere a que termine.' + sLineBreak);
     Exit;
   end;
-  LIdx := FCommandList.ItemIndex;
-  if (LIdx < 0) or (LIdx > High(FCommands)) then
+  LIdx := SelectedCommandIndex;
+  if LIdx < 0 then
     Exit;
   LCmd := FCommands[LIdx];
 
-  if LCmd.UseScanFilter and (FSettings.FileTypes.Count = 0) and
-    (FSettings.FolderTypes.Count = 0) then
+  if LCmd.UseScanFilter and (FProject.FileTypes.Count = 0) and
+    (FProject.FolderTypes.Count = 0) then
   begin
     ConfirmAction(Self, 'Sin tipos marcados',
       'No hay tipos de archivo ni carpetas marcados. Abra Configuraci'#$F3'n y marque al menos uno.');
     Exit;
   end;
 
-  LParam := '';
-  if LCmd.Token <> '' then
+  if FCommandEdit = nil then
+    Exit;
+  LText := Trim(FCommandEdit.Text);
+  if LText = '' then
   begin
-    if not AskParameter(Self, 'Parámetro del comando', LCmd.Prompt,
-      ParamDefault(LCmd), LParam) then
-      Exit;
-    if Trim(LParam) = '' then
-    begin
-      ConfirmAction(Self, 'Parámetro requerido',
-        'Debe indicar un valor para continuar con esta acción.');
-      Exit;
-    end;
+    ConfirmAction(Self, 'Comando vacío',
+      'El campo del comando está vacío. Escriba o seleccione un comando para ejecutar.');
+    Exit;
   end;
 
-  if (LCmd.Token = 'msg') and FSettings.AppendTimestamp and
-    (Trim(FSettings.TimestampFormat) <> '') then
-  begin
-    LStamp := FormatCommitStamp(FSettings.TimestampFormat, Now);
-    if Trim(LParam) = '' then
-      LParam := LStamp
-    else
-      LParam := LParam + ' ' + LStamp;
-  end;
+  LArgs := ParseCommandArgs(LText);
+  if Length(LArgs) = 0 then
+    Exit;
 
-  LArgs := BuildArgs(LCmd, LParam);
   LDisplay := BuildDisplay(LArgs);
-
   LMsg := LCmd.Description + sLineBreak + sLineBreak + 'Comando:' + sLineBreak +
     LDisplay;
   if LCmd.Dangerous then
@@ -1465,38 +1620,52 @@ var
   LIdx: Integer;
   LCmd: TCommandInfo;
 begin
+  LIdx := SelectedCommandIndex;
   FHelpList.BeginUpdate;
   try
     FHelpList.Clear;
-    LIdx := FCommandList.ItemIndex;
-    if (LIdx < 0) or (LIdx > High(FCommands)) then
-    begin
+    if LIdx < 0 then
       AddHelpWrapped('Seleccione un comando de la lista para ver su ayuda.',
-        C_TEXT_DIM, False, False);
-      Exit;
-    end;
-    LCmd := FCommands[LIdx];
-    AddHelpWrapped(LCmd.Name, C_ACCENT_LIGHT, True, False);
-    AddHelpLine('', C_TEXT_DIM, False, False);
-    AddHelpWrapped(LCmd.Description, C_TEXT, False, False);
-    AddHelpLine('', C_TEXT_DIM, False, False);
-    AddHelpLine('Comando:', C_TEXT_DIM, True, False);
-    AddHelpWrapped('git ' + LCmd.ArgsTemplate, C_ACCENT, False, True);
-    if LCmd.Token <> '' then
+        C_TEXT_DIM, False, False)
+    else
     begin
+      LCmd := FCommands[LIdx];
+      AddHelpWrapped(LCmd.Name, C_ACCENT_LIGHT, True, False);
       AddHelpLine('', C_TEXT_DIM, False, False);
-      AddHelpWrapped('Parámetro: ' + LCmd.Prompt, C_TERM_WARN, False, False);
-    end;
-    if LCmd.Dangerous then
-    begin
+      AddHelpWrapped(LCmd.Description, C_TEXT, False, False);
+      if LCmd.Token <> '' then
+      begin
+        AddHelpLine('', C_TEXT_DIM, False, False);
+        AddHelpWrapped('Parámetro: ' + LCmd.Prompt, C_TERM_WARN, False, False);
+      end;
       AddHelpLine('', C_TEXT_DIM, False, False);
-      AddHelpWrapped('Acción destructiva: se pedirá confirmación antes de ejecutar.',
-        C_TERM_ERR, False, False);
+      AddHelpWrapped('Edite el comando del campo superior si desea cambiar ' +
+        'parámetros. Doble clic o Enter para ejecutar.', C_TEXT_DIM, False, False);
+      if LCmd.Dangerous then
+      begin
+        AddHelpLine('', C_TEXT_DIM, False, False);
+        AddHelpWrapped('Acción destructiva: se pedirá confirmación antes de ejecutar.',
+          C_TERM_ERR, False, False);
+      end;
     end;
   finally
     FHelpList.EndUpdate;
   end;
   FHelpList.ViewportPosition := PointF(0, 0);
+
+  if FCommandEdit <> nil then
+  begin
+    if LIdx < 0 then
+    begin
+      FCommandEdit.Text := '';
+      FCommandEdit.Enabled := False;
+    end
+    else
+    begin
+      FCommandEdit.Enabled := True;
+      FCommandEdit.Text := BuildPreview(FCommands[LIdx]);
+    end;
+  end;
 end;
 
 procedure TMainForm.UpdateCommitDetail;
@@ -1592,6 +1761,17 @@ begin
   end;
 end;
 
+procedure TMainForm.CommandEditKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = vkReturn then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    ExecuteSelectedCommand;
+  end;
+end;
+
 procedure TMainForm.CommitListChange(Sender: TObject);
 begin
   UpdateCommitDetail;
@@ -1634,15 +1814,17 @@ end;
 
 procedure TMainForm.BtnSettingsClick(Sender: TObject);
 begin
-  if ShowSettingsDialog(Self, FSettings, FRoot) then
+  if ShowSettingsDialog(Self, FSettings, FProject, FRoot) then
   begin
     ApplyOpacity;
     FSettings.Save;
+    FProject.Save(FRoot);
     ApplyFonts;
     try
       ApplyContextMenu(FSettings.ContextMenu);
     except
     end;
+    UpdateCommandHelp;
     AppendTerminal('Configuraci'#$F3'n guardada.' + sLineBreak);
   end;
 end;
@@ -1766,6 +1948,8 @@ end;
 procedure TMainForm.FormCloseHandler(Sender: TObject; var Action: TCloseAction);
 begin
   FSettings.Save;
+  if FRoot <> '' then
+    FProject.Save(FRoot);
 end;
 
 procedure TMainForm.EnableNativeResize;
