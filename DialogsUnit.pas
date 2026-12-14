@@ -8,9 +8,14 @@ uses
 type
   TCommitAction = (caNone, caShow, caRevert, caReset);
 
+  TCommandBuildEvent = reference to function(const AParam: string): string;
+
 function ConfirmAction(AOwner: TComponent; const ATitle, AMessage: string): Boolean;
 function AskParameter(AOwner: TComponent; const ATitle, APrompt,
   ADefault: string; out AValue: string): Boolean;
+function AskExecuteCommand(AOwner: TComponent; const ATitle, ADescription,
+  AInitialCommand, AParamPrompt, AParamValue: string;
+  const ABuild: TCommandBuildEvent; out AFinalCommand: string): Boolean;
 function ChooseCommitAction(AOwner: TComponent;
   const ACommitText: string): TCommitAction;
 
@@ -67,6 +72,27 @@ type
     constructor Create(AOwner: TComponent; const ATitle,
       AMessage: string); reintroduce;
     property Action: TCommitAction read FAction;
+  end;
+
+  TExecuteCommandForm = class(TThemedDialog)
+  private
+    FDescription: string;
+    FInitialCommand: string;
+    FParamPrompt: string;
+    FParamValue: string;
+    FBuild: TCommandBuildEvent;
+    FFinalCommand: string;
+    FCommandEdit: TEdit;
+    FParamEdit: TEdit;
+    procedure BuildUI(ATitle: string);
+    procedure ParamChanged(Sender: TObject);
+    procedure BtnOkClick(Sender: TObject);
+    procedure BtnCancelClick(Sender: TObject);
+  public
+    constructor Create(AOwner: TComponent; const ATitle, ADescription,
+      AInitialCommand, AParamPrompt, AParamValue: string;
+      const ABuild: TCommandBuildEvent); reintroduce;
+    property FinalCommand: string read FFinalCommand;
   end;
 
 function NewButton(AParent: TControl; const AText: string;
@@ -422,6 +448,155 @@ begin
   FMessage := AMessage;
   FAction := caNone;
   BuildUI(ATitle);
+end;
+
+procedure TExecuteCommandForm.BuildUI(ATitle: string);
+var
+  LMain, LButtons, LContent: TLayout;
+  LBottom: TRectangle;
+  LDesc, LCmdLbl, LParamLbl: TLabel;
+  LHasParam: Boolean;
+begin
+  LHasParam := Trim(FParamPrompt) <> '';
+  Caption := ATitle;
+  Width := 760;
+  if LHasParam then
+    Height := 390
+  else
+    Height := 330;
+  BorderStyle := TFmxFormBorderStyle.None;
+  Position := TFormPosition.ScreenCenter;
+  Fill.Color := C_BG;
+
+  BuildChrome(ATitle);
+
+  LMain := TLayout.Create(Self);
+  LMain.Parent := Self;
+  LMain.Align := TAlignLayout.Client;
+
+  LBottom := TRectangle.Create(Self);
+  LBottom.Parent := LMain;
+  LBottom.Align := TAlignLayout.Bottom;
+  LBottom.Height := 64;
+  LBottom.Fill.Color := C_TITLEBAR;
+  LBottom.Stroke.Kind := TBrushKind.None;
+
+  LButtons := TLayout.Create(LBottom);
+  LButtons.Parent := LBottom;
+  LButtons.Align := TAlignLayout.Right;
+  LButtons.Width := 258;
+  LButtons.Margins.Right := 16;
+  LButtons.Margins.Top := 14;
+  LButtons.Margins.Bottom := 14;
+
+  with NewButton(LButtons, 'Ejecutar', 0, 0, 120, True) do
+    OnClick := BtnOkClick;
+  with NewButton(LButtons, 'Cancelar', 138, 0, 120) do
+    OnClick := BtnCancelClick;
+
+  LContent := TLayout.Create(LMain);
+  LContent.Parent := LMain;
+  LContent.Align := TAlignLayout.Client;
+  LContent.Margins.Left := 24;
+  LContent.Margins.Top := 16;
+  LContent.Margins.Right := 24;
+  LContent.Margins.Bottom := 10;
+
+  LDesc := TLabel.Create(LContent);
+  LDesc.Parent := LContent;
+  LDesc.SetBounds(0, 0, 712, 84);
+  LDesc.AutoSize := False;
+  LDesc.Text := FDescription;
+  LDesc.TextSettings.WordWrap := True;
+  LDesc.TextSettings.VertAlign := TTextAlign.Leading;
+  LDesc.TextSettings.FontColor := C_TEXT;
+  LDesc.StyledSettings := LDesc.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
+
+  LCmdLbl := TLabel.Create(LContent);
+  LCmdLbl.Parent := LContent;
+  LCmdLbl.SetBounds(0, 90, 712, 20);
+  LCmdLbl.Text := 'Comando (editable):';
+  LCmdLbl.TextSettings.FontColor := C_TEXT_DIM;
+  LCmdLbl.StyledSettings := LCmdLbl.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
+
+  FCommandEdit := TEdit.Create(LContent);
+  FCommandEdit.Parent := LContent;
+  FCommandEdit.SetBounds(0, 112, 712, 36);
+  FCommandEdit.Text := FInitialCommand;
+
+  if LHasParam then
+  begin
+    LParamLbl := TLabel.Create(LContent);
+    LParamLbl.Parent := LContent;
+    LParamLbl.SetBounds(0, 158, 712, 20);
+    LParamLbl.Text := FParamPrompt;
+    LParamLbl.TextSettings.FontColor := C_TEXT_DIM;
+    LParamLbl.StyledSettings := LParamLbl.StyledSettings -
+      [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
+
+    FParamEdit := TEdit.Create(LContent);
+    FParamEdit.Parent := LContent;
+    FParamEdit.SetBounds(0, 180, 712, 36);
+    FParamEdit.Text := FParamValue;
+    FParamEdit.OnChange := ParamChanged;
+  end;
+
+  ApplyAppFont(Self, AppFontFamily, AppFontSize);
+end;
+
+procedure TExecuteCommandForm.ParamChanged(Sender: TObject);
+begin
+  if Assigned(FBuild) and (FCommandEdit <> nil) and (FParamEdit <> nil) then
+    FCommandEdit.Text := FBuild(Trim(FParamEdit.Text));
+end;
+
+procedure TExecuteCommandForm.BtnOkClick(Sender: TObject);
+begin
+  FFinalCommand := Trim(FCommandEdit.Text);
+  if FFinalCommand = '' then
+    Exit;
+  ModalResult := mrOk;
+end;
+
+procedure TExecuteCommandForm.BtnCancelClick(Sender: TObject);
+begin
+  FFinalCommand := '';
+  ModalResult := mrCancel;
+end;
+
+constructor TExecuteCommandForm.Create(AOwner: TComponent; const ATitle,
+  ADescription, AInitialCommand, AParamPrompt, AParamValue: string;
+  const ABuild: TCommandBuildEvent);
+begin
+  inherited CreateNew(AOwner);
+  FDescription := ADescription;
+  FInitialCommand := AInitialCommand;
+  FParamPrompt := AParamPrompt;
+  FParamValue := AParamValue;
+  FBuild := ABuild;
+  FFinalCommand := '';
+  BuildUI(ATitle);
+end;
+
+function AskExecuteCommand(AOwner: TComponent; const ATitle, ADescription,
+  AInitialCommand, AParamPrompt, AParamValue: string;
+  const ABuild: TCommandBuildEvent; out AFinalCommand: string): Boolean;
+var
+  LForm: TExecuteCommandForm;
+begin
+  LForm := TExecuteCommandForm.Create(AOwner, ATitle, ADescription,
+    AInitialCommand, AParamPrompt, AParamValue, ABuild);
+  try
+    Result := LForm.ShowModal = mrOk;
+    if Result then
+      AFinalCommand := LForm.FinalCommand
+    else
+      AFinalCommand := '';
+  finally
+    LForm.Free;
+  end;
 end;
 
 function ChooseCommitAction(AOwner: TComponent;

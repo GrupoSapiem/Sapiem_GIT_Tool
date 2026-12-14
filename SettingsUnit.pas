@@ -864,13 +864,13 @@ begin
   NewLabel(LProfileBar, 'Perfil de archivos:', 0, 12, C_TEXT_DIM);
   FProfileCombo := TComboBox.Create(LProfileBar);
   FProfileCombo.Parent := LProfileBar;
-  FProfileCombo.Position.X := 130;
+  FProfileCombo.Position.X := 170;
   FProfileCombo.Position.Y := 4;
   FProfileCombo.Width := 215;
   FProfileCombo.Height := 32;
   FProfileCombo.OnChange := ProfileSelected;
 
-  with NewButton(LProfileBar, 'Salvar', 356, 3, 100, True) do
+  with NewButton(LProfileBar, 'Salvar', 396, 3, 100, True) do
     OnClick := BtnSaveProfileClick;
 
   FProfileInfo := NewLabel(LProfileBar, '', 130, 38, C_TEXT_DIM);

@@ -47,7 +47,6 @@ type
     FCommandList: TListBox;
     FCommitList: TListBox;
     FHelpList: TListBox;
-    FCommandEdit: TEdit;
     FTerminal: TListBox;
     FBtnMin: TFlatButton;
     FBtnMax: TFlatButton;
@@ -96,9 +95,9 @@ type
     function BuildArgs(const ACmd: TCommandInfo;
       const AParamValue: string): TArray<string>;
     function BuildDisplay(const AArgs: TArray<string>): string;
-    function BuildPreview(const ACmd: TCommandInfo): string;
     function ParseCommandArgs(const AText: string): TArray<string>;
     function ParamDefault(const ACmd: TCommandInfo): string;
+    function DefaultParamValue(const ACmd: TCommandInfo): string;
     procedure ExecuteGit(const AArgs: TArray<string>; AVisible: Boolean;
       const AOnText: TTextEvent; const AOnDone: TExitEvent);
     procedure AppendTerminal(const AText: string);
@@ -114,8 +113,6 @@ type
     procedure CommandListChange(Sender: TObject);
     procedure CommandListClick(Sender: TObject);
     procedure CommandListKeyDown(Sender: TObject; var Key: Word;
-      var KeyChar: Char; Shift: TShiftState);
-    procedure CommandEditKeyDown(Sender: TObject; var Key: Word;
       var KeyChar: Char; Shift: TShiftState);
     procedure CommitListChange(Sender: TObject);
     procedure CommitListClick(Sender: TObject);
@@ -660,10 +657,9 @@ procedure TMainForm.BuildBody;
 var
   LLeft: TRectangle;
   LRight, LCenter, LCommitButtons, LCommitTools,
-  LTerminalHeader, LTerminalTools, LCommandBar: TLayout;
+  LTerminalHeader, LTerminalTools: TLayout;
   LHelpPanel, LCommitPanel, LTerminalPanel: TRectangle;
   LSplit1, LSplit2: TSplitter;
-  LCmdCaption: TLabel;
 begin
   LLeft := NewPanel(Self, FBody, 8);
   LLeft.Align := TAlignLayout.Left;
@@ -695,39 +691,17 @@ begin
 
   LHelpPanel := NewPanel(Self, LRight, 8);
   LHelpPanel.Align := TAlignLayout.Right;
-  LHelpPanel.Width := 360;
+  LHelpPanel.Width := 328;
   LHelpPanel.Margins.Left := 8;
 
   FHelpHeader := NewLabel(Self, LHelpPanel, 'Ayuda del comando', 14, 9, 0, C_TEXT);
   FHelpHeader.TextSettings.Font.Style := [TFontStyle.fsBold];
 
-  LCommandBar := TLayout.Create(Self);
-  LCommandBar.Parent := LHelpPanel;
-  LCommandBar.Align := TAlignLayout.Top;
-  LCommandBar.Margins.Left := 10;
-  LCommandBar.Margins.Top := 34;
-  LCommandBar.Margins.Right := 10;
-  LCommandBar.Height := 62;
-
-  LCmdCaption := NewLabel(Self, LCommandBar, 'Comando (editable):', 0, 0, 0,
-    C_TEXT_DIM);
-  LCmdCaption.Align := TAlignLayout.Top;
-  LCmdCaption.Height := 20;
-  LCmdCaption.TextSettings.VertAlign := TTextAlign.Center;
-
-  FCommandEdit := TEdit.Create(Self);
-  FCommandEdit.Parent := LCommandBar;
-  FCommandEdit.Align := TAlignLayout.Client;
-  FCommandEdit.Margins.Top := 2;
-  FCommandEdit.Text := '';
-  FCommandEdit.TextPrompt := 'Seleccione un comando...';
-  FCommandEdit.OnKeyDown := CommandEditKeyDown;
-
   FHelpList := TListBox.Create(Self);
   FHelpList.Parent := LHelpPanel;
   FHelpList.Align := TAlignLayout.Client;
   FHelpList.Margins.Left := 8;
-  FHelpList.Margins.Top := 6;
+  FHelpList.Margins.Top := 36;
   FHelpList.Margins.Right := 8;
   FHelpList.Margins.Bottom := 8;
   FHelpList.ItemHeight := 20;
@@ -926,14 +900,6 @@ begin
   FTerminalHeader.TextSettings.Font.Size := LBase + 1;
   FStatusLabel.TextSettings.Font.Size := LBase - 1;
   FCommitDetail.TextSettings.Font.Size := LBase - 1;
-
-  if FCommandEdit <> nil then
-  begin
-    FCommandEdit.StyledSettings := FCommandEdit.StyledSettings -
-      [TStyledSetting.Family, TStyledSetting.Size];
-    FCommandEdit.TextSettings.Font.Family := FSettings.ListFontName;
-    FCommandEdit.TextSettings.Font.Size := FSettings.ListFontSize;
-  end;
 
   ApplyListFonts;
   UpdateCommandHelp;
@@ -1371,15 +1337,12 @@ begin
   end;
 end;
 
-function TMainForm.BuildPreview(const ACmd: TCommandInfo): string;
-var
-  LParam: string;
+function TMainForm.DefaultParamValue(const ACmd: TCommandInfo): string;
 begin
-  LParam := ParamDefault(ACmd);
+  Result := ParamDefault(ACmd);
   if (ACmd.Token = 'msg') and FSettings.AppendTimestamp and
     (Trim(FSettings.TimestampFormat) <> '') then
-    LParam := FormatCommitStamp(FSettings.TimestampFormat, Now);
-  Result := BuildDisplay(BuildArgs(ACmd, LParam));
+    Result := FormatCommitStamp(FSettings.TimestampFormat, Now);
 end;
 
 function TMainForm.ParseCommandArgs(const AText: string): TArray<string>;
@@ -1441,8 +1404,9 @@ procedure TMainForm.ExecuteSelectedCommand;
 var
   LIdx: Integer;
   LCmd: TCommandInfo;
-  LText, LDisplay, LMsg: string;
+  LParam, LPrompt, LInitial, LFinal, LMsg: string;
   LArgs: TArray<string>;
+  LBuild: TCommandBuildEvent;
 begin
   if FRunBusy then
   begin
@@ -1462,27 +1426,34 @@ begin
     Exit;
   end;
 
-  if FCommandEdit = nil then
-    Exit;
-  LText := Trim(FCommandEdit.Text);
-  if LText = '' then
-  begin
-    ConfirmAction(Self, 'Comando vacío',
-      'El campo del comando está vacío. Escriba o seleccione un comando para ejecutar.');
-    Exit;
-  end;
+  LParam := DefaultParamValue(LCmd);
+  if LCmd.Token <> '' then
+    LPrompt := LCmd.Prompt
+  else
+    LPrompt := '';
+  LInitial := BuildDisplay(BuildArgs(LCmd, LParam));
 
-  LArgs := ParseCommandArgs(LText);
-  if Length(LArgs) = 0 then
-    Exit;
+  LBuild :=
+    function(const AParam: string): string
+    begin
+      Result := BuildDisplay(BuildArgs(LCmd, AParam));
+    end;
 
-  LDisplay := BuildDisplay(LArgs);
-  LMsg := LCmd.Description + sLineBreak + sLineBreak + 'Comando:' + sLineBreak +
-    LDisplay;
+  LMsg := LCmd.Description;
   if LCmd.Dangerous then
     LMsg := LMsg + sLineBreak + sLineBreak +
       'ATENCIÓN: esta acción puede descartar cambios de forma permanente.';
-  if not ConfirmAction(Self, 'Confirmar acción', LMsg) then
+
+  if not AskExecuteCommand(Self, 'Ejecutar: ' + LCmd.Name, LMsg, LInitial,
+    LPrompt, LParam, LBuild, LFinal) then
+    Exit;
+
+  LFinal := Trim(LFinal);
+  if LFinal = '' then
+    Exit;
+
+  LArgs := ParseCommandArgs(LFinal);
+  if Length(LArgs) = 0 then
     Exit;
 
   MarkCommandUsed(LCmd.Name);
@@ -1633,14 +1604,14 @@ begin
       AddHelpWrapped(LCmd.Name, C_ACCENT_LIGHT, True, False);
       AddHelpLine('', C_TEXT_DIM, False, False);
       AddHelpWrapped(LCmd.Description, C_TEXT, False, False);
+      AddHelpLine('', C_TEXT_DIM, False, False);
+      AddHelpLine('Comando:', C_TEXT_DIM, True, False);
+      AddHelpWrapped('git ' + LCmd.ArgsTemplate, C_ACCENT, False, True);
       if LCmd.Token <> '' then
       begin
         AddHelpLine('', C_TEXT_DIM, False, False);
         AddHelpWrapped('Parámetro: ' + LCmd.Prompt, C_TERM_WARN, False, False);
       end;
-      AddHelpLine('', C_TEXT_DIM, False, False);
-      AddHelpWrapped('Edite el comando del campo superior si desea cambiar ' +
-        'parámetros. Doble clic o Enter para ejecutar.', C_TEXT_DIM, False, False);
       if LCmd.Dangerous then
       begin
         AddHelpLine('', C_TEXT_DIM, False, False);
@@ -1652,20 +1623,6 @@ begin
     FHelpList.EndUpdate;
   end;
   FHelpList.ViewportPosition := PointF(0, 0);
-
-  if FCommandEdit <> nil then
-  begin
-    if LIdx < 0 then
-    begin
-      FCommandEdit.Text := '';
-      FCommandEdit.Enabled := False;
-    end
-    else
-    begin
-      FCommandEdit.Enabled := True;
-      FCommandEdit.Text := BuildPreview(FCommands[LIdx]);
-    end;
-  end;
 end;
 
 procedure TMainForm.UpdateCommitDetail;
@@ -1751,17 +1708,6 @@ begin
 end;
 
 procedure TMainForm.CommandListKeyDown(Sender: TObject; var Key: Word;
-  var KeyChar: Char; Shift: TShiftState);
-begin
-  if Key = vkReturn then
-  begin
-    Key := 0;
-    KeyChar := #0;
-    ExecuteSelectedCommand;
-  end;
-end;
-
-procedure TMainForm.CommandEditKeyDown(Sender: TObject; var Key: Word;
   var KeyChar: Char; Shift: TShiftState);
 begin
   if Key = vkReturn then
