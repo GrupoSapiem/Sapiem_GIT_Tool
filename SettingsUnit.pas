@@ -18,7 +18,6 @@ type
     FFontSize: Integer;
     FListFontName: string;
     FListFontSize: Integer;
-    FUsedCommands: TStringList;
   public
     constructor Create;
     destructor Destroy; override;
@@ -39,7 +38,6 @@ type
     property FontSize: Integer read FFontSize write FFontSize;
     property ListFontName: string read FListFontName write FListFontName;
     property ListFontSize: Integer read FListFontSize write FListFontSize;
-    property UsedCommands: TStringList read FUsedCommands;
   end;
 
   // Configuración por proyecto: cada carpeta de repositorio tiene la suya.
@@ -49,6 +47,7 @@ type
     FRemoteBranch: string;
     FFileTypes: TStringList;
     FFolderTypes: TStringList;
+    FUsedCommands: TStringList;
   public
     constructor Create;
     destructor Destroy; override;
@@ -59,6 +58,7 @@ type
     property RemoteBranch: string read FRemoteBranch write FRemoteBranch;
     property FileTypes: TStringList read FFileTypes;
     property FolderTypes: TStringList read FFolderTypes;
+    property UsedCommands: TStringList read FUsedCommands;
   end;
 
 function ConfigFolder: string;
@@ -254,9 +254,6 @@ begin
   FAppendTimestamp := True;
   FTimestampFormat := 'yyyy-mm-dd hhmmss';
   FLastFolder := '';
-  FUsedCommands := TStringList.Create;
-  FUsedCommands.Sorted := True;
-  FUsedCommands.Duplicates := dupIgnore;
 {$IFDEF MSWINDOWS}
   FFontName := 'Segoe UI';
   FListFontName := 'Consolas';
@@ -270,7 +267,6 @@ end;
 
 destructor TAppSettings.Destroy;
 begin
-  FUsedCommands.Free;
   inherited;
 end;
 
@@ -287,7 +283,6 @@ begin
   FFontSize := ASource.FFontSize;
   FListFontName := ASource.FListFontName;
   FListFontSize := ASource.FListFontSize;
-  FUsedCommands.Assign(ASource.FUsedCommands);
 end;
 
 procedure TAppSettings.Load;
@@ -317,8 +312,6 @@ begin
         FListFontSize := 9;
       if FListFontSize > 20 then
         FListFontSize := 20;
-      FUsedCommands.CommaText := Ini.ReadString('Commands', 'Used',
-        FUsedCommands.CommaText);
     finally
       Ini.Free;
     end;
@@ -343,7 +336,6 @@ begin
       Ini.WriteInteger('UI', 'FontSize', FFontSize);
       Ini.WriteString('UI', 'ListFontName', FListFontName);
       Ini.WriteInteger('UI', 'ListFontSize', FListFontSize);
-      Ini.WriteString('Commands', 'Used', FUsedCommands.CommaText);
     finally
       Ini.Free;
     end;
@@ -427,12 +419,16 @@ begin
   FRemoteBranch := 'main';
   FFileTypes := TStringList.Create;
   FFolderTypes := TStringList.Create;
+  FUsedCommands := TStringList.Create;
+  FUsedCommands.Sorted := True;
+  FUsedCommands.Duplicates := dupIgnore;
 end;
 
 destructor TProjectSettings.Destroy;
 begin
   FFileTypes.Free;
   FFolderTypes.Free;
+  FUsedCommands.Free;
   inherited;
 end;
 
@@ -444,6 +440,7 @@ begin
   FRemoteBranch := ASource.FRemoteBranch;
   FFileTypes.Assign(ASource.FFileTypes);
   FFolderTypes.Assign(ASource.FFolderTypes);
+  FUsedCommands.Assign(ASource.FUsedCommands);
 end;
 
 procedure TProjectSettings.Load(const ARoot: string);
@@ -455,6 +452,7 @@ begin
   FRemoteBranch := 'main';
   FFileTypes.Clear;
   FFolderTypes.Clear;
+  FUsedCommands.Clear;
   if ARoot = '' then
     Exit;
   LFile := ExistingProjectConfigFileName(ARoot);
@@ -469,6 +467,7 @@ begin
         FRemoteBranch := Ini.ReadString('Remote', 'Branch', 'main');
         FFileTypes.CommaText := Ini.ReadString('Scan', 'FileTypes', '');
         FFolderTypes.CommaText := Ini.ReadString('Scan', 'FolderTypes', '');
+        FUsedCommands.CommaText := Ini.ReadString('Commands', 'Used', '');
       finally
         Ini.Free;
       end;
@@ -483,6 +482,7 @@ begin
       FRemoteBranch := Ini.ReadString('Remote', 'Branch', 'main');
       FFileTypes.CommaText := Ini.ReadString('Scan', 'FileTypes', '');
       FFolderTypes.CommaText := Ini.ReadString('Scan', 'FolderTypes', '');
+      FUsedCommands.CommaText := Ini.ReadString('Commands', 'Used', '');
     finally
       Ini.Free;
     end;
@@ -505,6 +505,7 @@ begin
       Ini.WriteString('Remote', 'Branch', FRemoteBranch);
       Ini.WriteString('Scan', 'FileTypes', FFileTypes.CommaText);
       Ini.WriteString('Scan', 'FolderTypes', FFolderTypes.CommaText);
+      Ini.WriteString('Commands', 'Used', FUsedCommands.CommaText);
     finally
       Ini.Free;
     end;

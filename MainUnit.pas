@@ -114,6 +114,8 @@ type
     procedure CommandListClick(Sender: TObject);
     procedure CommandListKeyDown(Sender: TObject; var Key: Word;
       var KeyChar: Char; Shift: TShiftState);
+    procedure CommandListMouseDown(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Single);
     procedure CommitListChange(Sender: TObject);
     procedure CommitListClick(Sender: TObject);
     procedure CommitListKeyDown(Sender: TObject; var Key: Word;
@@ -679,6 +681,7 @@ begin
   FCommandList.OnChange := CommandListChange;
   FCommandList.OnDblClick := CommandListClick;           // Sapiem Change SimpleClick to DblClik
   FCommandList.OnKeyDown := CommandListKeyDown;
+  FCommandList.OnMouseDown := CommandListMouseDown;
 
   LSplit1 := TSplitter.Create(Self);
   LSplit1.Parent := FBody;
@@ -953,7 +956,7 @@ begin
     begin
       LCmd := FCommands[LItem.Tag];
       LStyle := LItem.TextSettings.Font.Style;
-      if FSettings.UsedCommands.IndexOf(LCmd.Name) >= 0 then
+      if FProject.UsedCommands.IndexOf(LCmd.Name) >= 0 then
       begin
         LItem.TextSettings.FontColor := C_COMMAND_USED;
         Include(LStyle, TFontStyle.fsBold);
@@ -970,10 +973,11 @@ end;
 
 procedure TMainForm.MarkCommandUsed(const AName: string);
 begin
-  if FSettings.UsedCommands.IndexOf(AName) < 0 then
+  if FProject.UsedCommands.IndexOf(AName) < 0 then
   begin
-    FSettings.UsedCommands.Add(AName);
-    FSettings.Save;
+    FProject.UsedCommands.Add(AName);
+    if FRoot <> '' then
+      FProject.Save(FRoot);
   end;
   ApplyCommandColors;
 end;
@@ -1149,6 +1153,7 @@ begin
   FRoot := TPath.GetFullPath(ADirectory);
   FSettings.LastFolder := FRoot;
   FProject.Load(FRoot);
+  ApplyCommandColors;
   FFolderPathLabel.Text := FRoot;
   AppendTerminal(sLineBreak + '== Repositorio: ' + FRoot + ' ==' + sLineBreak);
   RefreshCommits;
@@ -1715,6 +1720,34 @@ begin
     Key := 0;
     KeyChar := #0;
     ExecuteSelectedCommand;
+  end;
+end;
+
+procedure TMainForm.CommandListMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Single);
+var
+  LItem: TListBoxItem;
+  LIdx: Integer;
+  LName: string;
+begin
+  if Button <> TMouseButton.mbRight then
+    Exit;
+  LItem := FCommandList.ItemByPoint(X, Y);
+  if LItem <> nil then
+    LIdx := LItem.Tag
+  else
+    LIdx := FCommandList.ItemIndex;
+  if (LIdx < 0) or (LIdx > High(FCommands)) then
+    Exit;
+  LName := FCommands[LIdx].Name;
+  if FProject.UsedCommands.IndexOf(LName) >= 0 then
+  begin
+    FProject.UsedCommands.Delete(FProject.UsedCommands.IndexOf(LName));
+    if FRoot <> '' then
+      FProject.Save(FRoot);
+    ApplyCommandColors;
+    AppendTerminal('"' + LName + '" quitado de los más usados del proyecto.' +
+      sLineBreak);
   end;
 end;
 
