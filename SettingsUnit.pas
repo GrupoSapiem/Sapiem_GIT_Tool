@@ -18,6 +18,7 @@ type
     FFontSize: Integer;
     FListFontName: string;
     FListFontSize: Integer;
+    FSaveLog: Boolean;
   public
     constructor Create;
     destructor Destroy; override;
@@ -38,6 +39,7 @@ type
     property FontSize: Integer read FFontSize write FFontSize;
     property ListFontName: string read FListFontName write FListFontName;
     property ListFontSize: Integer read FListFontSize write FListFontSize;
+    property SaveLog: Boolean read FSaveLog write FSaveLog;
   end;
 
   // Configuración por proyecto: cada carpeta de repositorio tiene la suya.
@@ -61,12 +63,34 @@ type
     property UsedCommands: TStringList read FUsedCommands;
   end;
 
+  // Comando personalizado definido por el usuario (se agrega a un grupo).
+  TCustomCommand = record
+    Name: string;
+    Description: string;
+    ArgsTemplate: string;
+    Token: string;
+    Prompt: string;
+    Dangerous: Boolean;
+    RefreshAfter: Boolean;
+    UseScanFilter: Boolean;
+    Group: Integer; // 0 = General, 1 = Local, 2 = Remoto
+  end;
+  TCustomCommandArray = array of TCustomCommand;
+
 function ConfigFolder: string;
 function SettingsFileName: string;
 function ProfilesFileName: string;
+function CommandsFileName: string;
 function ProjectConfigFileName(const ARoot: string): string;
+function ProjectLogFileName(const ARoot: string): string;
 function FormatCommitStamp(const AFormat: string; ADateTime: TDateTime): string;
 procedure ScanProjectTypes(const ARoot: string; AExtensions, AFolders: TStrings);
+function SyncGitIgnore(const ARoot: string; AFileTypes, AFolderTypes: TStrings;
+  out AFileName: string): Boolean;
+function LoadCustomCommands: TCustomCommandArray;
+procedure SaveCustomCommands(const ACommands: TCustomCommandArray);
+function ShowCommandEditorDialog(AOwner: TComponent;
+  var ACommands: TCustomCommandArray): Boolean;
 function ShowSettingsDialog(AOwner: TComponent; AGlobal: TAppSettings;
   AProject: TProjectSettings; const ARoot: string): Boolean;
 
@@ -75,7 +99,7 @@ implementation
 uses
   System.Types, System.UITypes,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Layouts, FMX.StdCtrls,
-  FMX.Edit, FMX.ComboEdit, FMX.ListBox, FMX.Objects, FMX.Graphics,
+  FMX.Edit, FMX.ComboEdit, FMX.ListBox, FMX.Objects, FMX.Graphics, FMX.Dialogs,
   ThemeUnit, DialogsUnit;
 
 function ConfigFolder: string;
@@ -95,6 +119,94 @@ end;
 function ProfilesFileName: string;
 begin
   Result := System.IOUtils.TPath.Combine(ConfigFolder, 'profiles.ini');
+end;
+
+function CommandsFileName: string;
+begin
+  Result := System.IOUtils.TPath.Combine(ConfigFolder, 'commands.ini');
+end;
+
+function LoadCustomCommands: TCustomCommandArray;
+var
+  Ini: TIniFile;
+  LSections: TStringList;
+  I, LCount: Integer;
+  LName: string;
+  LRec: TCustomCommand;
+begin
+  SetLength(Result, 0);
+  try
+    TDirectory.CreateDirectory(ConfigFolder);
+    if not TFile.Exists(CommandsFileName) then
+      Exit;
+    LSections := TStringList.Create;
+    try
+      Ini := TIniFile.Create(CommandsFileName);
+      try
+        Ini.ReadSections(LSections);
+        LCount := 0;
+        for I := 0 to LSections.Count - 1 do
+        begin
+          LName := LSections[I];
+          LRec.Name := Ini.ReadString(LName, 'Name', '');
+          LRec.ArgsTemplate := Ini.ReadString(LName, 'Args', '');
+          if (Trim(LRec.Name) = '') or (Trim(LRec.ArgsTemplate) = '') then
+            Continue;
+          LRec.Description := Ini.ReadString(LName, 'Description', '');
+          LRec.Token := Ini.ReadString(LName, 'Token', '');
+          LRec.Prompt := Ini.ReadString(LName, 'Prompt', '');
+          LRec.Dangerous := Ini.ReadBool(LName, 'Dangerous', False);
+          LRec.RefreshAfter := Ini.ReadBool(LName, 'RefreshAfter', False);
+          LRec.UseScanFilter := Ini.ReadBool(LName, 'ScanFilter', False);
+          LRec.Group := Ini.ReadInteger(LName, 'Group', 0);
+          SetLength(Result, LCount + 1);
+          Result[LCount] := LRec;
+          Inc(LCount);
+        end;
+      finally
+        Ini.Free;
+      end;
+    finally
+      LSections.Free;
+    end;
+  except
+    SetLength(Result, 0);
+  end;
+end;
+
+procedure SaveCustomCommands(const ACommands: TCustomCommandArray);
+var
+  Ini: TIniFile;
+  I: Integer;
+  LName: string;
+begin
+  try
+    TDirectory.CreateDirectory(ConfigFolder);
+    if TFile.Exists(CommandsFileName) then
+      TFile.Delete(CommandsFileName);
+    Ini := TIniFile.Create(CommandsFileName);
+    try
+      for I := 0 to High(ACommands) do
+      begin
+        if (Trim(ACommands[I].Name) = '') or
+          (Trim(ACommands[I].ArgsTemplate) = '') then
+          Continue;
+        LName := 'Command' + IntToStr(I + 1);
+        Ini.WriteString(LName, 'Name', ACommands[I].Name);
+        Ini.WriteString(LName, 'Description', ACommands[I].Description);
+        Ini.WriteString(LName, 'Args', ACommands[I].ArgsTemplate);
+        Ini.WriteString(LName, 'Token', ACommands[I].Token);
+        Ini.WriteString(LName, 'Prompt', ACommands[I].Prompt);
+        Ini.WriteBool(LName, 'Dangerous', ACommands[I].Dangerous);
+        Ini.WriteBool(LName, 'RefreshAfter', ACommands[I].RefreshAfter);
+        Ini.WriteBool(LName, 'ScanFilter', ACommands[I].UseScanFilter);
+        Ini.WriteInteger(LName, 'Group', ACommands[I].Group);
+      end;
+    finally
+      Ini.Free;
+    end;
+  except
+  end;
 end;
 
 function RootProjectConfigFileName(const ARoot: string): string;
@@ -119,6 +231,121 @@ begin
   if not System.IOUtils.TFile.Exists(Result) and
     System.IOUtils.TFile.Exists(RootProjectConfigFileName(ARoot)) then
     Result := RootProjectConfigFileName(ARoot);
+end;
+
+function ProjectLogFileName(const ARoot: string): string;
+var
+  LGit: string;
+begin
+  LGit := System.IOUtils.TPath.Combine(ARoot, '.git');
+  if System.IOUtils.TDirectory.Exists(LGit) then
+    Result := System.IOUtils.TPath.Combine(LGit, 'sapiemgit.log')
+  else
+    Result := System.IOUtils.TPath.Combine(ARoot, '.sapiemgit.log');
+end;
+
+function SyncGitIgnore(const ARoot: string; AFileTypes, AFolderTypes: TStrings;
+  out AFileName: string): Boolean;
+const
+  CBegin = '# >>> Sapiem GIT Tool - tipos marcados';
+  CEnd = '# <<< Sapiem GIT Tool';
+var
+  LExisting, LBlock: TStringList;
+  I, LStart, LEnd: Integer;
+  LValue: string;
+begin
+  Result := False;
+  AFileName := System.IOUtils.TPath.Combine(ARoot, '.gitignore');
+  if Trim(ARoot) = '' then
+    Exit;
+  try
+    LBlock := TStringList.Create;
+    try
+      LBlock.Add(CBegin + ' (no editar esta seccion) >>>');
+      LBlock.Add('*');
+      LBlock.Add('!*/');
+      LBlock.Add('!.gitignore');
+      if AFileTypes <> nil then
+        for I := 0 to AFileTypes.Count - 1 do
+        begin
+          LValue := Trim(AFileTypes[I]).Replace('\', '/');
+          while (LValue <> '') and (LValue[1] = '/') do
+            Delete(LValue, 1, 1);
+          if LValue = '' then
+            Continue;
+          if LValue[1] = '!' then
+            LValue := '*' + Copy(LValue, 2, MaxInt)
+          else if LValue[1] = '*' then
+            // Ya es un patrón glob; se usa tal cual.
+          else if LValue[1] = '.' then
+            LValue := '*' + LValue
+          else
+            LValue := '*.' + LValue;
+          LBlock.Add('!' + LValue);
+        end;
+      if AFolderTypes <> nil then
+        for I := 0 to AFolderTypes.Count - 1 do
+        begin
+          LValue := Trim(AFolderTypes[I]).Replace('\', '/');
+          while (LValue <> '') and (LValue[1] = '/') do
+            Delete(LValue, 1, 1);
+          while (LValue <> '') and (LValue[Length(LValue)] = '/') do
+            Delete(LValue, Length(LValue), 1);
+          if LValue = '' then
+            Continue;
+          LBlock.Add('!**/' + LValue + '/**');
+        end;
+      LBlock.Add('__history/');
+      LBlock.Add('__recovery/');
+      LBlock.Add('.sapiemgit.ini');
+      LBlock.Add('.sapiemgit.log');
+      LBlock.Add(CEnd);
+
+      LExisting := TStringList.Create;
+      try
+        if System.IOUtils.TFile.Exists(AFileName) then
+          LExisting.LoadFromFile(AFileName, TEncoding.UTF8);
+
+        LStart := -1;
+        LEnd := -1;
+        for I := 0 to LExisting.Count - 1 do
+        begin
+          if Copy(LExisting[I], 1, Length(CBegin)) = CBegin then
+            LStart := I
+          else if (LStart >= 0) and
+            (Copy(LExisting[I], 1, Length(CEnd)) = CEnd) then
+          begin
+            LEnd := I;
+            Break;
+          end;
+        end;
+        if LStart >= 0 then
+        begin
+          if LEnd < 0 then
+            LEnd := LExisting.Count - 1;
+          for I := LEnd downto LStart do
+            LExisting.Delete(I);
+        end;
+
+        while (LExisting.Count > 0) and
+          (Trim(LExisting[LExisting.Count - 1]) = '') do
+          LExisting.Delete(LExisting.Count - 1);
+        if LExisting.Count > 0 then
+          LExisting.Add('');
+        LExisting.AddStrings(LBlock);
+
+        System.IOUtils.TDirectory.CreateDirectory(ARoot);
+        LExisting.SaveToFile(AFileName, TEncoding.UTF8);
+        Result := True;
+      finally
+        LExisting.Free;
+      end;
+    finally
+      LBlock.Free;
+    end;
+  except
+    Result := False;
+  end;
 end;
 
 function FormatCommitStamp(const AFormat: string; ADateTime: TDateTime): string;
@@ -263,6 +490,7 @@ begin
 {$ENDIF}
   FFontSize := 12;
   FListFontSize := 12;
+  FSaveLog := True;
 end;
 
 destructor TAppSettings.Destroy;
@@ -283,6 +511,7 @@ begin
   FFontSize := ASource.FFontSize;
   FListFontName := ASource.FListFontName;
   FListFontSize := ASource.FListFontSize;
+  FSaveLog := ASource.FSaveLog;
 end;
 
 procedure TAppSettings.Load;
@@ -312,6 +541,7 @@ begin
         FListFontSize := 9;
       if FListFontSize > 20 then
         FListFontSize := 20;
+      FSaveLog := Ini.ReadBool('General', 'SaveLog', FSaveLog);
     finally
       Ini.Free;
     end;
@@ -336,6 +566,7 @@ begin
       Ini.WriteInteger('UI', 'FontSize', FFontSize);
       Ini.WriteString('UI', 'ListFontName', FListFontName);
       Ini.WriteInteger('UI', 'ListFontSize', FListFontSize);
+      Ini.WriteBool('General', 'SaveLog', FSaveLog);
     finally
       Ini.Free;
     end;
@@ -540,6 +771,7 @@ type
     FRemoteEdit: TEdit;
     FBranchEdit: TEdit;
     FContextCheck: TCheckBox;
+    FSaveLogCheck: TCheckBox;
     FProfileCombo: TComboBox;
     FProfileInfo: TLabel;
     FExtAll: TStringList;
@@ -567,10 +799,41 @@ type
     procedure ReloadProfiles(const ASelect: string);
     procedure ProfileSelected(Sender: TObject);
     procedure BtnSaveProfileClick(Sender: TObject);
+    procedure BtnEditCommandsClick(Sender: TObject);
   public
     constructor Create(AOwner: TComponent; AGlobal: TAppSettings;
       AProject: TProjectSettings; const ARoot: string); reintroduce;
     destructor Destroy; override;
+  end;
+
+  TCommandsForm = class(TForm)
+  private
+    FItems: TCustomCommandArray;
+    FResult: TCustomCommandArray;
+    FSelected: Integer;
+    FLoading: Boolean;
+    FList: TListBox;
+    FNameEdit, FDescEdit, FArgsEdit, FPromptEdit: TEdit;
+    FGroupCombo, FTokenCombo: TComboBox;
+    FDangerCheck, FRefreshCheck, FScanCheck: TCheckBox;
+    FBtnDelete: TFlatButton;
+    procedure BuildTitleBar;
+    procedure TitleMouseDown(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Single);
+    procedure BuildUI;
+    procedure RefreshList;
+    procedure LoadSelected;
+    procedure CommitSelected;
+    procedure SetFieldsEnabled(AEnabled: Boolean);
+    procedure ListChange(Sender: TObject);
+    procedure BtnAddClick(Sender: TObject);
+    procedure BtnDeleteClick(Sender: TObject);
+    procedure BtnSaveClick(Sender: TObject);
+    procedure BtnCancelClick(Sender: TObject);
+  public
+    constructor Create(AOwner: TComponent;
+      const ACommands: TCustomCommandArray); reintroduce;
+    property Commands: TCustomCommandArray read FResult;
   end;
 
 function NewLabel(AParent: TControl; const AText: string; AX, AY: Single;
@@ -853,8 +1116,23 @@ begin
     [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
   FContextCheck.TextSettings.FontColor := C_TEXT;
 
-  with NewButton(LLeft, 'Volver a escanear la carpeta', 18, 502, 240) do
+  FSaveLogCheck := TCheckBox.Create(LLeft);
+  FSaveLogCheck.Parent := LLeft;
+  FSaveLogCheck.Position.X := 18;
+  FSaveLogCheck.Position.Y := 494;
+  FSaveLogCheck.Width := 388;
+  FSaveLogCheck.Height := 28;
+  FSaveLogCheck.Text := 'Guardar historial del log por proyecto';
+  FSaveLogCheck.IsChecked := FWork.SaveLog;
+  FSaveLogCheck.StyledSettings := FSaveLogCheck.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
+  FSaveLogCheck.TextSettings.FontColor := C_TEXT;
+
+  with NewButton(LLeft, 'Volver a escanear la carpeta', 18, 528, 240) do
     OnClick := ReloadTypes;
+
+  with NewButton(LLeft, 'Editar comandos...', 18, 570, 240) do
+    OnClick := BtnEditCommandsClick;
 
   // Barra de perfiles (global): elegir un perfil predefinido o salvar el actual.
   LProfileBar := TLayout.Create(LRight);
@@ -1136,6 +1414,7 @@ begin
   FProj.RemoteUrl := Trim(FRemoteEdit.Text);
   FProj.RemoteBranch := Trim(FBranchEdit.Text);
   FWork.ContextMenu := FContextCheck.IsChecked;
+  FWork.SaveLog := FSaveLogCheck.IsChecked;
   if Trim(FFontCombo.Text) <> '' then
     FWork.FontName := Trim(FFontCombo.Text);
   FWork.FontSize := Round(FFontSizeBar.Value);
@@ -1170,6 +1449,453 @@ begin
   FWork.Free;
   FProj.Free;
   inherited;
+end;
+
+procedure TSettingsForm.BtnEditCommandsClick(Sender: TObject);
+var
+  LCommands: TCustomCommandArray;
+begin
+  LCommands := LoadCustomCommands;
+  if ShowCommandEditorDialog(Self, LCommands) then
+    SaveCustomCommands(LCommands);
+end;
+
+{ TCommandsForm }
+
+function CustomGroupTitle(AGroup: Integer): string;
+begin
+  case AGroup of
+    1:
+      Result := 'LOCAL';
+    2:
+      Result := 'REMOTO';
+  else
+    Result := 'GENERAL';
+  end;
+end;
+
+procedure TCommandsForm.TitleMouseDown(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Single);
+begin
+  if Button = TMouseButton.mbLeft then
+    StartFormDrag(Self);
+end;
+
+procedure TCommandsForm.BuildTitleBar;
+var
+  LTitleBar, LAccent: TRectangle;
+  LDrag: TLayout;
+  LTitle: TLabel;
+  LClose: TFlatButton;
+begin
+  LTitleBar := TRectangle.Create(Self);
+  LTitleBar.Parent := Self;
+  LTitleBar.Align := TAlignLayout.Top;
+  LTitleBar.Height := 44;
+  LTitleBar.Fill.Color := C_TITLEBAR;
+  LTitleBar.Stroke.Kind := TBrushKind.None;
+
+  LAccent := TRectangle.Create(Self);
+  LAccent.Parent := LTitleBar;
+  LAccent.Align := TAlignLayout.Bottom;
+  LAccent.Height := 2;
+  LAccent.Fill.Color := C_ACCENT;
+  LAccent.Stroke.Kind := TBrushKind.None;
+  LAccent.HitTest := False;
+
+  LClose := TFlatButton.Create(Self);
+  LClose.Parent := LTitleBar;
+  LClose.Align := TAlignLayout.Right;
+  LClose.Width := 46;
+  LClose.Margins.Top := 5;
+  LClose.Margins.Bottom := 5;
+  LClose.Margins.Right := 4;
+  LClose.Text := #$2715;
+  LClose.Chromeless := True;
+  LClose.Danger := True;
+  LClose.TabStop := False;
+  LClose.CanFocus := False;
+  LClose.OnClick := BtnCancelClick;
+
+  LDrag := TLayout.Create(Self);
+  LDrag.Parent := LTitleBar;
+  LDrag.Align := TAlignLayout.Client;
+  LDrag.HitTest := True;
+  LDrag.OnMouseDown := TitleMouseDown;
+
+  LTitle := TLabel.Create(Self);
+  LTitle.Parent := LDrag;
+  LTitle.Align := TAlignLayout.Client;
+  LTitle.Margins.Left := 14;
+  LTitle.Margins.Right := 8;
+  LTitle.Text := 'Editor de comandos - Sapiem GIT Tool';
+  LTitle.TextSettings.FontColor := C_TEXT;
+  LTitle.TextSettings.Font.Style := [TFontStyle.fsBold];
+  LTitle.TextSettings.VertAlign := TTextAlign.Center;
+  LTitle.TextSettings.WordWrap := False;
+  LTitle.TextSettings.Trimming := TTextTrimming.Character;
+  LTitle.StyledSettings := LTitle.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
+  LTitle.HitTest := False;
+end;
+
+procedure TCommandsForm.BuildUI;
+var
+  LMain, LButtons, LLeft, LLeftHeader, LLeftButtons, LRight: TLayout;
+  LBottom: TRectangle;
+  LHint: TLabel;
+begin
+  Caption := 'Editor de comandos - Sapiem GIT Tool';
+  Width := 940;
+  Height := 660;
+  BorderStyle := TFmxFormBorderStyle.None;
+  Position := TFormPosition.ScreenCenter;
+  Fill.Color := C_BG;
+
+  BuildTitleBar;
+
+  LMain := TLayout.Create(Self);
+  LMain.Parent := Self;
+  LMain.Align := TAlignLayout.Client;
+
+  LBottom := TRectangle.Create(Self);
+  LBottom.Parent := LMain;
+  LBottom.Align := TAlignLayout.Bottom;
+  LBottom.Height := 64;
+  LBottom.Fill.Color := C_TITLEBAR;
+  LBottom.Stroke.Kind := TBrushKind.None;
+
+  LButtons := TLayout.Create(LBottom);
+  LButtons.Parent := LBottom;
+  LButtons.Align := TAlignLayout.Right;
+  LButtons.Width := 258;
+  LButtons.Margins.Right := 16;
+  LButtons.Margins.Top := 14;
+  LButtons.Margins.Bottom := 14;
+
+  with NewButton(LButtons, 'Guardar', 0, 0, 120, True) do
+    OnClick := BtnSaveClick;
+  with NewButton(LButtons, 'Cancelar', 138, 0, 120) do
+    OnClick := BtnCancelClick;
+
+  LLeft := TLayout.Create(LMain);
+  LLeft.Parent := LMain;
+  LLeft.Align := TAlignLayout.Left;
+  LLeft.Width := 300;
+
+  LLeftHeader := TLayout.Create(LLeft);
+  LLeftHeader.Parent := LLeft;
+  LLeftHeader.Align := TAlignLayout.Top;
+  LLeftHeader.Height := 34;
+  with NewLabel(LLeftHeader, 'Comandos personalizados', 14, 8, C_TEXT) do
+    TextSettings.Font.Style := [TFontStyle.fsBold];
+
+  LLeftButtons := TLayout.Create(LLeft);
+  LLeftButtons.Parent := LLeft;
+  LLeftButtons.Align := TAlignLayout.Bottom;
+  LLeftButtons.Height := 48;
+  with NewButton(LLeftButtons, 'Nuevo', 14, 7, 120) do
+    OnClick := BtnAddClick;
+  FBtnDelete := NewButton(LLeftButtons, 'Eliminar', 146, 7, 120);
+  FBtnDelete.OnClick := BtnDeleteClick;
+
+  FList := TListBox.Create(LLeft);
+  FList.Parent := LLeft;
+  FList.Align := TAlignLayout.Client;
+  FList.Margins.Left := 14;
+  FList.Margins.Top := 4;
+  FList.Margins.Right := 14;
+  FList.Margins.Bottom := 4;
+  FList.ItemHeight := 30;
+  FList.OnChange := ListChange;
+
+  LRight := TLayout.Create(LMain);
+  LRight.Parent := LMain;
+  LRight.Align := TAlignLayout.Client;
+  LRight.Margins.Left := 18;
+  LRight.Margins.Top := 16;
+  LRight.Margins.Right := 20;
+  LRight.Margins.Bottom := 14;
+
+  NewLabel(LRight, 'Nombre del comando:', 0, 0, C_TEXT_DIM);
+  FNameEdit := NewEdit(LRight, 0, 22, 560);
+
+  NewLabel(LRight, 'Grupo:', 0, 66, C_TEXT_DIM);
+  FGroupCombo := TComboBox.Create(LRight);
+  FGroupCombo.Parent := LRight;
+  FGroupCombo.Position.X := 0;
+  FGroupCombo.Position.Y := 88;
+  FGroupCombo.Width := 220;
+  FGroupCombo.Height := 32;
+  FGroupCombo.Items.Add('General');
+  FGroupCombo.Items.Add('Local');
+  FGroupCombo.Items.Add('Remoto');
+
+  NewLabel(LRight, 'Descripción / ayuda:', 0, 132, C_TEXT_DIM);
+  FDescEdit := NewEdit(LRight, 0, 154, 560);
+
+  NewLabel(LRight, 'Comando (sin el "git" inicial):', 0, 198, C_TEXT_DIM);
+  FArgsEdit := NewEdit(LRight, 0, 220, 560);
+
+  NewLabel(LRight, 'Parámetro solicitado (opcional):', 0, 264, C_TEXT_DIM);
+  FTokenCombo := TComboBox.Create(LRight);
+  FTokenCombo.Parent := LRight;
+  FTokenCombo.Position.X := 0;
+  FTokenCombo.Position.Y := 286;
+  FTokenCombo.Width := 220;
+  FTokenCombo.Height := 32;
+  FTokenCombo.Items.Add('msg');
+  FTokenCombo.Items.Add('branch');
+  FTokenCombo.Items.Add('url');
+  FTokenCombo.Items.Add('path');
+
+  NewLabel(LRight, 'Texto de la solicitud:', 0, 330, C_TEXT_DIM);
+  FPromptEdit := NewEdit(LRight, 0, 352, 560);
+
+  FDangerCheck := TCheckBox.Create(LRight);
+  FDangerCheck.Parent := LRight;
+  FDangerCheck.Position.X := 0;
+  FDangerCheck.Position.Y := 400;
+  FDangerCheck.Width := 180;
+  FDangerCheck.Height := 28;
+  FDangerCheck.Text := 'Acción peligrosa';
+  FDangerCheck.StyledSettings := FDangerCheck.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
+  FDangerCheck.TextSettings.FontColor := C_TEXT;
+
+  FRefreshCheck := TCheckBox.Create(LRight);
+  FRefreshCheck.Parent := LRight;
+  FRefreshCheck.Position.X := 190;
+  FRefreshCheck.Position.Y := 400;
+  FRefreshCheck.Width := 200;
+  FRefreshCheck.Height := 28;
+  FRefreshCheck.Text := 'Refrescar commits';
+  FRefreshCheck.StyledSettings := FRefreshCheck.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
+  FRefreshCheck.TextSettings.FontColor := C_TEXT;
+
+  FScanCheck := TCheckBox.Create(LRight);
+  FScanCheck.Parent := LRight;
+  FScanCheck.Position.X := 400;
+  FScanCheck.Position.Y := 400;
+  FScanCheck.Width := 180;
+  FScanCheck.Height := 28;
+  FScanCheck.Text := 'Filtrar por tipos';
+  FScanCheck.StyledSettings := FScanCheck.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
+  FScanCheck.TextSettings.FontColor := C_TEXT;
+
+  LHint := NewLabel(LRight,
+    'Marcadores disponibles: {msg} mensaje, {branch} rama, {url} remoto, ' +
+    '{path} ruta del proyecto. Ejemplo: push -u origin {branch} --force',
+    0, 444, C_TEXT_DIM);
+  LHint.AutoSize := False;
+  LHint.Width := 560;
+  LHint.Height := 60;
+  LHint.TextSettings.WordWrap := True;
+  LHint.TextSettings.VertAlign := TTextAlign.Leading;
+
+  ApplyAppFont(Self, AppFontFamily, AppFontSize);
+
+  FSelected := -1;
+  if Length(FItems) > 0 then
+    FSelected := 0;
+  RefreshList;
+  LoadSelected;
+end;
+
+procedure TCommandsForm.RefreshList;
+var
+  I: Integer;
+  LText: string;
+begin
+  FLoading := True;
+  try
+    FList.Clear;
+    for I := 0 to High(FItems) do
+    begin
+      LText := CustomGroupTitle(FItems[I].Group);
+      if Trim(FItems[I].Name) <> '' then
+        LText := LText + '  ·  ' + FItems[I].Name;
+      FList.Items.Add(LText);
+    end;
+    if (FSelected >= 0) and (FSelected < FList.Count) then
+      FList.ItemIndex := FSelected
+    else
+      FList.ItemIndex := -1;
+  finally
+    FLoading := False;
+  end;
+end;
+
+procedure TCommandsForm.SetFieldsEnabled(AEnabled: Boolean);
+begin
+  FNameEdit.Enabled := AEnabled;
+  FDescEdit.Enabled := AEnabled;
+  FArgsEdit.Enabled := AEnabled;
+  FPromptEdit.Enabled := AEnabled;
+  FGroupCombo.Enabled := AEnabled;
+  FTokenCombo.Enabled := AEnabled;
+  FDangerCheck.Enabled := AEnabled;
+  FRefreshCheck.Enabled := AEnabled;
+  FScanCheck.Enabled := AEnabled;
+  FBtnDelete.Enabled := AEnabled;
+end;
+
+procedure TCommandsForm.LoadSelected;
+var
+  R: TCustomCommand;
+  LEnabled: Boolean;
+begin
+  LEnabled := (FSelected >= 0) and (FSelected <= High(FItems));
+  FLoading := True;
+  try
+    if LEnabled then
+    begin
+      R := FItems[FSelected];
+      FNameEdit.Text := R.Name;
+      FDescEdit.Text := R.Description;
+      FArgsEdit.Text := R.ArgsTemplate;
+      if (R.Group < 0) or (R.Group > 2) then
+        R.Group := 0;
+      FGroupCombo.ItemIndex := R.Group;
+      if Trim(R.Token) = '' then
+        FTokenCombo.ItemIndex := -1
+      else
+        FTokenCombo.ItemIndex := FTokenCombo.Items.IndexOf(R.Token);
+      FPromptEdit.Text := R.Prompt;
+      FDangerCheck.IsChecked := R.Dangerous;
+      FRefreshCheck.IsChecked := R.RefreshAfter;
+      FScanCheck.IsChecked := R.UseScanFilter;
+    end
+    else
+    begin
+      FNameEdit.Text := '';
+      FDescEdit.Text := '';
+      FArgsEdit.Text := '';
+      FGroupCombo.ItemIndex := -1;
+      FTokenCombo.ItemIndex := -1;
+      FPromptEdit.Text := '';
+      FDangerCheck.IsChecked := False;
+      FRefreshCheck.IsChecked := False;
+      FScanCheck.IsChecked := False;
+    end;
+  finally
+    FLoading := False;
+  end;
+  SetFieldsEnabled(LEnabled);
+end;
+
+procedure TCommandsForm.CommitSelected;
+var
+  R: TCustomCommand;
+begin
+  if (FSelected < 0) or (FSelected > High(FItems)) then
+    Exit;
+  R := FItems[FSelected];
+  R.Name := Trim(FNameEdit.Text);
+  R.Description := Trim(FDescEdit.Text);
+  R.ArgsTemplate := Trim(FArgsEdit.Text);
+  if FGroupCombo.ItemIndex >= 0 then
+    R.Group := FGroupCombo.ItemIndex;
+  if FTokenCombo.ItemIndex >= 0 then
+    R.Token := FTokenCombo.Items[FTokenCombo.ItemIndex]
+  else
+    R.Token := '';
+  R.Prompt := Trim(FPromptEdit.Text);
+  R.Dangerous := FDangerCheck.IsChecked;
+  R.RefreshAfter := FRefreshCheck.IsChecked;
+  R.UseScanFilter := FScanCheck.IsChecked;
+  FItems[FSelected] := R;
+end;
+
+procedure TCommandsForm.ListChange(Sender: TObject);
+var
+  LNew: Integer;
+begin
+  if FLoading then
+    Exit;
+  LNew := FList.ItemIndex;
+  if LNew = FSelected then
+    Exit;
+  CommitSelected;
+  FSelected := LNew;
+  RefreshList;
+  LoadSelected;
+end;
+
+procedure TCommandsForm.BtnAddClick(Sender: TObject);
+begin
+  CommitSelected;
+  SetLength(FItems, Length(FItems) + 1);
+  FItems[High(FItems)].Group := 0;
+  FItems[High(FItems)].Name := 'Nuevo comando';
+  FSelected := High(FItems);
+  RefreshList;
+  LoadSelected;
+  FNameEdit.SetFocus;
+end;
+
+procedure TCommandsForm.BtnDeleteClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  if (FSelected < 0) or (FSelected > High(FItems)) then
+    Exit;
+  for I := FSelected to High(FItems) - 1 do
+    FItems[I] := FItems[I + 1];
+  SetLength(FItems, Length(FItems) - 1);
+  if FSelected > High(FItems) then
+    FSelected := High(FItems);
+  RefreshList;
+  LoadSelected;
+end;
+
+procedure TCommandsForm.BtnSaveClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  CommitSelected;
+  for I := 0 to High(FItems) do
+    if (Trim(FItems[I].Name) = '') or (Trim(FItems[I].ArgsTemplate) = '') then
+    begin
+      FSelected := I;
+      RefreshList;
+      LoadSelected;
+      ShowMessage('Cada comando necesita un nombre y un comando (argumentos).');
+      Exit;
+    end;
+  FResult := Copy(FItems);
+  ModalResult := mrOk;
+end;
+
+procedure TCommandsForm.BtnCancelClick(Sender: TObject);
+begin
+  ModalResult := mrCancel;
+end;
+
+constructor TCommandsForm.Create(AOwner: TComponent;
+  const ACommands: TCustomCommandArray);
+begin
+  inherited CreateNew(AOwner);
+  FItems := Copy(ACommands);
+  FSelected := -1;
+  BuildUI;
+end;
+
+function ShowCommandEditorDialog(AOwner: TComponent;
+  var ACommands: TCustomCommandArray): Boolean;
+var
+  LForm: TCommandsForm;
+begin
+  LForm := TCommandsForm.Create(AOwner, ACommands);
+  try
+    Result := LForm.ShowModal = mrOk;
+    if Result then
+      ACommands := LForm.Commands;
+  finally
+    LForm.Free;
+  end;
 end;
 
 function ShowSettingsDialog(AOwner: TComponent; AGlobal: TAppSettings;

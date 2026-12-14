@@ -9,7 +9,7 @@ uses
   SettingsUnit, GitRunner, ThemeUnit;
 
 type
-  TCommandGroup = (cgGeneral, cgLocal, cgRemote);
+  TCommandGroup = (cgBeginner, cgGeneral, cgLocal, cgRemote);
 
   TCommandInfo = record
     Name: string;
@@ -20,6 +20,7 @@ type
     Dangerous: Boolean;
     RefreshAfter: Boolean;
     UseScanFilter: Boolean;
+    WriteGitIgnore: Boolean;
     Group: TCommandGroup;
   end;
 
@@ -29,6 +30,7 @@ type
     FProject: TProjectSettings;
     FStyleBook: TStyleBook;
     FRoot: string;
+    FHasGit: Boolean;
     FCommands: TArray<TCommandInfo>;
     FRootLayout: TLayout;
     FTitleBar: TRectangle;
@@ -84,7 +86,8 @@ type
     procedure CopyTerminalAllClick(Sender: TObject);
     procedure AddCommand(const AName, ADescription, AArgsTemplate, AToken,
       APrompt: string; ADangerous, ARefreshAfter: Boolean;
-      AUseScanFilter: Boolean = False; AGroup: TCommandGroup = cgGeneral);
+      AUseScanFilter: Boolean = False; AGroup: TCommandGroup = cgGeneral;
+      AWriteGitIgnore: Boolean = False);
     procedure PopulateCommands;
     function SelectedCommandIndex: Integer;
     procedure LoadRoot(const ADirectory: string);
@@ -101,6 +104,10 @@ type
     procedure ExecuteGit(const AArgs: TArray<string>; AVisible: Boolean;
       const AOnText: TTextEvent; const AOnDone: TExitEvent);
     procedure AppendTerminal(const AText: string);
+    procedure AppendTerminalUI(const AText: string);
+    procedure AppendLogFile(const AText: string);
+    procedure LoadTerminalLog;
+    procedure SyncProjectGitIgnore;
     procedure AddHelpLine(const AText: string; AColor: TAlphaColor;
       ABold, AMono: Boolean);
     procedure AddHelpWrapped(const AText: string; AColor: TAlphaColor;
@@ -156,6 +163,8 @@ uses
 function CommandGroupTitle(AGroup: TCommandGroup): string;
 begin
   case AGroup of
+    cgBeginner:
+      Result := 'PRINCIPIANTES';
     cgGeneral:
       Result := 'GENERALES';
     cgLocal:
@@ -984,7 +993,7 @@ end;
 
 procedure TMainForm.AddCommand(const AName, ADescription, AArgsTemplate,
   AToken, APrompt: string; ADangerous, ARefreshAfter: Boolean;
-  AUseScanFilter: Boolean; AGroup: TCommandGroup);
+  AUseScanFilter: Boolean; AGroup: TCommandGroup; AWriteGitIgnore: Boolean);
 var
   L: Integer;
 begin
@@ -998,6 +1007,7 @@ begin
   FCommands[L].Dangerous := ADangerous;
   FCommands[L].RefreshAfter := ARefreshAfter;
   FCommands[L].UseScanFilter := AUseScanFilter;
+  FCommands[L].WriteGitIgnore := AWriteGitIgnore;
   FCommands[L].Group := AGroup;
 end;
 
@@ -1007,7 +1017,42 @@ var
   LItem, LHeader: TListBoxItem;
   LCurrentGroup: TCommandGroup;
   LHasGroup: Boolean;
+  LCmds: TCustomCommandArray;
+  LG: TCommandGroup;
+  LOrdered: TArray<TCommandInfo>;
 begin
+  SetLength(FCommands, 0);
+
+  // --- Principiantes (solo si la carpeta no es un repositorio Git) ---
+  if not FHasGit then
+  begin
+    AddCommand('1. Crear repositorio local',
+      'Inicializa Git en esta carpeta (git init). Es el primer paso para empezar a versionar.',
+      'init', '', '', False, True, False, cgBeginner);
+    AddCommand('2. Añadir todos los archivos',
+      'Prepara todos los archivos del proyecto para el commit (git add -A).',
+      'add -A', '', '', False, False, False, cgBeginner);
+    AddCommand('2b. Añadir solo los tipos marcados',
+      'Genera/actualiza .gitignore con los tipos y carpetas marcados en Configuración y añade solo lo permitido (git add -A).',
+      'add -A', '', '', False, False, True, cgBeginner);
+    AddCommand('3. Commit con mensaje',
+      'Crea el primer commit con un mensaje propio (git commit -m).',
+      'commit -m {msg}', 'msg', 'Mensaje del commit:', False, True, False, cgBeginner);
+    AddCommand('3b. Commit sin mensaje (automático)',
+      'Crea el commit con un mensaje automático del programa.',
+      'commit -m "Sapiem GIT Tool commit"', '', '', False, True, False, cgBeginner);
+    AddCommand('4. Configurar la URL del remoto',
+      'Añade el remoto origin con la URL del servidor (git remote add origin). Si ya existe, use "Cambiar URL del remoto".',
+      'remote add origin {url}', 'url', 'URL del repositorio remoto:', False, False,
+      False, cgBeginner);
+    AddCommand('5. Renombrar la rama a main',
+      'Renombra la rama actual a main (git branch -M main).',
+      'branch -M main', '', '', False, True, False, cgBeginner);
+    AddCommand('6. Subir a origin (push)',
+      'Sube la rama main al remoto y la vincula como upstream (git push -u origin main).',
+      'push -u origin main', '', '', False, False, False, cgBeginner);
+  end;
+
   // --- Generales ---
   AddCommand('Estado del repositorio',
     'Muestra el estado actual del repositorio: archivos modificados, preparados y sin seguimiento.',
@@ -1037,11 +1082,17 @@ begin
     'Prepara todos los cambios del árbol de trabajo para el próximo commit (git add -A).',
     'add -A', '', '', False, False, False, cgLocal);
   AddCommand('Añadir solo tipos marcados',
-    'Prepara únicamente los tipos de archivo y carpetas marcados en Configuración; el resto se ignora.',
-    'add --', '', '', False, False, True, cgLocal);
+    'Genera/actualiza .gitignore con los tipos de archivo y carpetas marcados en Configuración y añade solo eso (git add -A).',
+    'add -A', '', '', False, False, True, cgLocal);
+  AddCommand('Generar .gitignore (tipos marcados)',
+    'Crea o actualiza el archivo .gitignore en la raíz usando los tipos y carpetas marcados. Al incluirse en el repositorio, también se respeta en el remoto.',
+    '', '', '', False, False, False, cgLocal, True);
   AddCommand('Commit con mensaje',
     'Crea un commit con los cambios preparados. Puede editar el mensaje y, si está configurado, se añadirá fecha y hora.',
     'commit -m {msg}', 'msg', 'Mensaje del commit:', False, True, False, cgLocal);
+  AddCommand('Commit sin mensaje (automático)',
+    'Crea un commit con un mensaje automático del programa.',
+    'commit -m "Sapiem GIT Tool commit"', '', '', False, True, False, cgLocal);
   AddCommand('Commit vacío',
     'Crea un commit sin cambios. Útil para marcar un hito o registrar una nota.',
     'commit --allow-empty -m {msg}', 'msg', 'Mensaje del commit:', False, True,
@@ -1063,6 +1114,9 @@ begin
   AddCommand('Fusionar rama',
     'Fusiona la rama indicada en la rama actual (git merge).',
     'merge {branch}', 'branch', 'Rama a fusionar:', True, True, False, cgLocal);
+  AddCommand('Renombrar rama actual a main',
+    'Renombra la rama actual a main (git branch -M main). Útil para dejar la rama principal como main antes de subir.',
+    'branch -M main', '', '', False, True, False, cgLocal);
 
   // --- Git remoto ---
   AddCommand('Ver remotos',
@@ -1091,6 +1145,41 @@ begin
     'Envía la rama actual al remoto y la vincula como upstream (git push -u origin).',
     'push -u origin {branch}', 'branch', 'Rama a vincular:', False, False,
     False, cgRemote);
+  AddCommand('Push forzado a main (--force)',
+    'Sobrescribe la rama main del remoto con la local (git push -u origin main --force). ATENCIÓN: puede descartar commits del remoto.',
+    'push -u origin main --force', '', '', True, False, False, cgRemote);
+  AddCommand('Push forzado seguro a main (--force-with-lease)',
+    'Sobrescribe main solo si el remoto no ha cambiado desde la última descarga (git push -u origin main --force-with-lease). Más seguro que --force.',
+    'push -u origin main --force-with-lease', '', '', True, False, False,
+    cgRemote);
+
+  // --- Comandos personalizados (definidos por el usuario) ---
+  LCmds := LoadCustomCommands;
+  for I := 0 to High(LCmds) do
+  begin
+    case LCmds[I].Group of
+      1:
+        LG := cgLocal;
+      2:
+        LG := cgRemote;
+    else
+      LG := cgGeneral;
+    end;
+    AddCommand(LCmds[I].Name, LCmds[I].Description, LCmds[I].ArgsTemplate,
+      LCmds[I].Token, LCmds[I].Prompt, LCmds[I].Dangerous,
+      LCmds[I].RefreshAfter, LCmds[I].UseScanFilter, LG);
+  end;
+
+  // Reordenar por grupo (Principiantes, General, Local, Remoto) conservando el orden interno.
+  SetLength(LOrdered, 0);
+  for LG := Low(TCommandGroup) to High(TCommandGroup) do
+    for I := 0 to High(FCommands) do
+      if FCommands[I].Group = LG then
+      begin
+        SetLength(LOrdered, Length(LOrdered) + 1);
+        LOrdered[High(LOrdered)] := FCommands[I];
+      end;
+  FCommands := LOrdered;
 
   FCommandList.BeginUpdate;
   try
@@ -1153,8 +1242,12 @@ begin
   FRoot := TPath.GetFullPath(ADirectory);
   FSettings.LastFolder := FRoot;
   FProject.Load(FRoot);
-  ApplyCommandColors;
+  FHasGit := TDirectory.Exists(TPath.Combine(FRoot, '.git'));
+  PopulateCommands;
   FFolderPathLabel.Text := FRoot;
+  FTerminal.Clear;
+  FTermBuffer := '';
+  LoadTerminalLog;
   AppendTerminal(sLineBreak + '== Repositorio: ' + FRoot + ' ==' + sLineBreak);
   RefreshCommits;
   UpdateCommandHelp;
@@ -1275,44 +1368,14 @@ function TMainForm.BuildArgs(const ACmd: TCommandInfo;
   const AParamValue: string): TArray<string>;
 var
   LParts: TArray<string>;
-  I, LCount: Integer;
+  I: Integer;
   LMsg, LBranch, LUrl, LPath, LValue: string;
-  LPatterns: TStringList;
 begin
   if ACmd.UseScanFilter then
   begin
-    LPatterns := TStringList.Create;
-    try
-      for I := 0 to FProject.FileTypes.Count - 1 do
-      begin
-        LValue := FProject.FileTypes[I];
-        if LValue = '' then
-          Continue;
-        if LValue[1] <> '*' then
-          LValue := '*' + LValue;
-        LPatterns.Add(LValue);
-      end;
-      for I := 0 to FProject.FolderTypes.Count - 1 do
-      begin
-        LValue := FProject.FolderTypes[I];
-        if LValue = '' then
-          Continue;
-        if LValue[Length(LValue)] <> '/' then
-          LValue := LValue + '/';
-        LPatterns.Add(LValue);
-      end;
-      LCount := LPatterns.Count;
-      SetLength(Result, 5 + LCount);
-      Result[0] := 'add';
-      Result[1] := '--';
-      for I := 0 to LCount - 1 do
-        Result[I + 2] := LPatterns[I];
-      Result[2 + LCount] := ':(exclude)__history/**';
-      Result[3 + LCount] := ':(exclude)__recovery/**';
-      Result[4 + LCount] := ':(exclude).sapiemgit.ini';
-    finally
-      LPatterns.Free;
-    end;
+    SetLength(Result, 2);
+    Result[0] := 'add';
+    Result[1] := '-A';
     Exit;
   end;
 
@@ -1423,6 +1486,13 @@ begin
     Exit;
   LCmd := FCommands[LIdx];
 
+  if LCmd.WriteGitIgnore then
+  begin
+    MarkCommandUsed(LCmd.Name);
+    SyncProjectGitIgnore;
+    Exit;
+  end;
+
   if LCmd.UseScanFilter and (FProject.FileTypes.Count = 0) and
     (FProject.FolderTypes.Count = 0) then
   begin
@@ -1430,6 +1500,9 @@ begin
       'No hay tipos de archivo ni carpetas marcados. Abra Configuraci'#$F3'n y marque al menos uno.');
     Exit;
   end;
+
+  if LCmd.UseScanFilter then
+    SyncProjectGitIgnore;
 
   LParam := DefaultParamValue(LCmd);
   if LCmd.Token <> '' then
@@ -1524,6 +1597,12 @@ begin
 end;
 
 procedure TMainForm.AppendTerminal(const AText: string);
+begin
+  AppendTerminalUI(AText);
+  AppendLogFile(AText);
+end;
+
+procedure TMainForm.AppendTerminalUI(const AText: string);
 var
   LBuffer, LLine: string;
   P: Integer;
@@ -1556,6 +1635,66 @@ begin
   end;
   if LLast <> nil then
     FTerminal.ScrollToItem(LLast);
+end;
+
+procedure TMainForm.AppendLogFile(const AText: string);
+var
+  LFile: string;
+begin
+  if not FSettings.SaveLog then
+    Exit;
+  if (FRoot = '') or (AText = '') then
+    Exit;
+  LFile := ProjectLogFileName(FRoot);
+  try
+    TFile.AppendAllText(LFile, AText, TEncoding.UTF8);
+  except
+  end;
+end;
+
+procedure TMainForm.LoadTerminalLog;
+var
+  LFile, LText: string;
+  LLines: TStringList;
+  I, LFrom: Integer;
+begin
+  if not FSettings.SaveLog then
+    Exit;
+  if FRoot = '' then
+    Exit;
+  LFile := ProjectLogFileName(FRoot);
+  if not TFile.Exists(LFile) then
+    Exit;
+  try
+    LText := TFile.ReadAllText(LFile, TEncoding.UTF8);
+  except
+    Exit;
+  end;
+  if LText = '' then
+    Exit;
+  LLines := TStringList.Create;
+  try
+    LLines.Text := LText;
+    LFrom := 0;
+    if LLines.Count > 2000 then
+      LFrom := LLines.Count - 2000;
+    for I := LFrom to LLines.Count - 1 do
+      AppendTerminalUI(LLines[I] + sLineBreak);
+  finally
+    LLines.Free;
+  end;
+end;
+
+procedure TMainForm.SyncProjectGitIgnore;
+var
+  LFile: string;
+begin
+  if FRoot = '' then
+    Exit;
+  if SyncGitIgnore(FRoot, FProject.FileTypes, FProject.FolderTypes, LFile) then
+    AppendTerminal('== .gitignore actualizado: ' + LFile + ' ==' + sLineBreak)
+  else
+    AppendTerminal('No se pudo actualizar .gitignore en: ' + FRoot + sLineBreak);
 end;
 
 procedure TMainForm.AddHelpLine(const AText: string; AColor: TAlphaColor;
@@ -1601,8 +1740,29 @@ begin
   try
     FHelpList.Clear;
     if LIdx < 0 then
-      AddHelpWrapped('Seleccione un comando de la lista para ver su ayuda.',
-        C_TEXT_DIM, False, False)
+    begin
+      if not FHasGit then
+      begin
+        AddHelpWrapped('Esta carpeta todavía no es un repositorio Git.',
+          C_TERM_WARN, True, False);
+        AddHelpLine('', C_TEXT_DIM, False, False);
+        AddHelpWrapped('Siga los pasos de la sección PRINCIPIANTES de la lista:',
+          C_TEXT, False, False);
+        AddHelpLine('', C_TEXT_DIM, False, False);
+        AddHelpLine('1. Crear repositorio local (git init)', C_TEXT, False, False);
+        AddHelpLine('2. Añadir todos los archivos (o solo los tipos marcados)',
+          C_TEXT, False, False);
+        AddHelpLine('3. Hacer el primer commit (con o sin mensaje)', C_TEXT, False, False);
+        AddHelpLine('4. Configurar la URL del remoto (git remote add origin)',
+          C_TEXT, False, False);
+        AddHelpLine('5. Renombrar la rama a main (git branch -M main)',
+          C_TEXT, False, False);
+        AddHelpLine('6. Subir a origin (git push -u origin main)', C_TEXT, False, False);
+      end
+      else
+        AddHelpWrapped('Seleccione un comando de la lista para ver su ayuda.',
+          C_TEXT_DIM, False, False);
+    end
     else
     begin
       LCmd := FCommands[LIdx];
@@ -1611,7 +1771,18 @@ begin
       AddHelpWrapped(LCmd.Description, C_TEXT, False, False);
       AddHelpLine('', C_TEXT_DIM, False, False);
       AddHelpLine('Comando:', C_TEXT_DIM, True, False);
-      AddHelpWrapped('git ' + LCmd.ArgsTemplate, C_ACCENT, False, True);
+      if LCmd.WriteGitIgnore then
+        AddHelpWrapped('Genera o actualiza el archivo .gitignore en la raíz del ' +
+          'proyecto según los tipos marcados (no ejecuta git).', C_ACCENT, False,
+          False)
+      else
+        AddHelpWrapped('git ' + LCmd.ArgsTemplate, C_ACCENT, False, True);
+      if LCmd.UseScanFilter then
+      begin
+        AddHelpLine('', C_TEXT_DIM, False, False);
+        AddHelpWrapped('Antes de ejecutar se genera/actualiza .gitignore con los ' +
+          'tipos marcados.', C_TERM_INFO, False, False);
+      end;
       if LCmd.Token <> '' then
       begin
         AddHelpLine('', C_TEXT_DIM, False, False);
@@ -1798,14 +1969,16 @@ begin
     ApplyOpacity;
     FSettings.Save;
     FProject.Save(FRoot);
-    ApplyFonts;
     try
       ApplyContextMenu(FSettings.ContextMenu);
     except
     end;
-    UpdateCommandHelp;
     AppendTerminal('Configuraci'#$F3'n guardada.' + sLineBreak);
   end;
+  // Reflejar los cambios del editor de comandos (se guarda por separado).
+  PopulateCommands;
+  ApplyFonts;
+  UpdateCommandHelp;
 end;
 
 procedure TMainForm.BtnRefreshCommitsClick(Sender: TObject);

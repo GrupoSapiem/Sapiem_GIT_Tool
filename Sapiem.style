@@ -3354,15 +3354,15 @@ object TStyleContainer
           Fill.Color = x002828F5
           Locked = True
           HitTest = False
-          Size.Width = 11.000000000000000000
-          Size.Height = 11.000000000000000000
+          Size.Width = 13.000000000000000000
+          Size.Height = 13.000000000000000000
           Size.PlatformDefault = False
           Stroke.Kind = None
           object TColorAnimation
             Duration = 0.100000001490116100
             PropertyName = 'Fill.Color'
-            StartValue = x00009DFA
-            StopValue = xFF009DFA
+            StartValue = x001B6FE3
+            StopValue = xFF1B6FE3
             Trigger = 'IsChecked=true'
             TriggerInverse = 'IsChecked=false'
           end

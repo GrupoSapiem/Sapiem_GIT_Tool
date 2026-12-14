@@ -1,0 +1,17 @@
+﻿# >>> Sapiem GIT Tool - tipos marcados (no editar esta seccion) >>>
+*
+!*/
+!.gitignore
+!*.dpr
+!*.dproj
+!*.ico
+!*.pas
+!*.png
+!*.rc
+!*.style
+!*.txt
+__history/
+__recovery/
+.sapiemgit.ini
+.sapiemgit.log
+# <<< Sapiem GIT Tool
