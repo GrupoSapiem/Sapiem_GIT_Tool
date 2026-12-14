@@ -1032,8 +1032,8 @@ begin
     AddCommand('2. Añadir todos los archivos',
       'Prepara todos los archivos del proyecto para el commit (git add -A).',
       'add -A', '', '', False, False, False, cgBeginner);
-    AddCommand('2b. Añadir solo los tipos marcados',
-      'Genera/actualiza .gitignore con los tipos y carpetas marcados en Configuración y añade solo lo permitido (git add -A).',
+    AddCommand('2b. Añadir según la selección (.gitignore)',
+      'Genera/actualiza .gitignore con los archivos y carpetas desmarcados en Configuración y añade el resto (git add -A).',
       'add -A', '', '', False, False, True, cgBeginner);
     AddCommand('3. Commit con mensaje',
       'Crea el primer commit con un mensaje propio (git commit -m).',
@@ -1081,11 +1081,11 @@ begin
   AddCommand('Añadir todos los cambios',
     'Prepara todos los cambios del árbol de trabajo para el próximo commit (git add -A).',
     'add -A', '', '', False, False, False, cgLocal);
-  AddCommand('Añadir solo tipos marcados',
-    'Genera/actualiza .gitignore con los tipos de archivo y carpetas marcados en Configuración y añade solo eso (git add -A).',
+  AddCommand('Añadir según la selección (.gitignore)',
+    'Genera/actualiza .gitignore con los archivos y carpetas desmarcados en Configuración y añade el resto (git add -A).',
     'add -A', '', '', False, False, True, cgLocal);
-  AddCommand('Generar .gitignore (tipos marcados)',
-    'Crea o actualiza el archivo .gitignore en la raíz usando los tipos y carpetas marcados. Al incluirse en el repositorio, también se respeta en el remoto.',
+  AddCommand('Generar .gitignore (según selección)',
+    'Crea o actualiza el archivo .gitignore en la raíz usando los archivos y carpetas desmarcados en Configuración. Al incluirse en el repositorio, también se respeta en el remoto.',
     '', '', '', False, False, False, cgLocal, True);
   AddCommand('Commit con mensaje',
     'Crea un commit con los cambios preparados. Puede editar el mensaje y, si está configurado, se añadirá fecha y hora.',
@@ -1384,7 +1384,18 @@ begin
   LUrl := FProject.RemoteUrl;
   LPath := FRoot;
   if ACmd.Token = 'msg' then
-    LMsg := AParamValue
+  begin
+    LMsg := AParamValue;
+    if FSettings.AppendTimestamp and
+      (Trim(FSettings.TimestampFormat) <> '') then
+    begin
+      LValue := FormatCommitStamp(FSettings.TimestampFormat, Now);
+      if Trim(LMsg) = '' then
+        LMsg := LValue
+      else
+        LMsg := TrimRight(LMsg) + ' ' + LValue;
+    end;
+  end
   else if ACmd.Token = 'branch' then
     LBranch := AParamValue
   else if ACmd.Token = 'url' then
@@ -1408,9 +1419,6 @@ end;
 function TMainForm.DefaultParamValue(const ACmd: TCommandInfo): string;
 begin
   Result := ParamDefault(ACmd);
-  if (ACmd.Token = 'msg') and FSettings.AppendTimestamp and
-    (Trim(FSettings.TimestampFormat) <> '') then
-    Result := FormatCommitStamp(FSettings.TimestampFormat, Now);
 end;
 
 function TMainForm.ParseCommandArgs(const AText: string): TArray<string>;
@@ -1490,14 +1498,6 @@ begin
   begin
     MarkCommandUsed(LCmd.Name);
     SyncProjectGitIgnore;
-    Exit;
-  end;
-
-  if LCmd.UseScanFilter and (FProject.FileTypes.Count = 0) and
-    (FProject.FolderTypes.Count = 0) then
-  begin
-    ConfirmAction(Self, 'Sin tipos marcados',
-      'No hay tipos de archivo ni carpetas marcados. Abra Configuraci'#$F3'n y marque al menos uno.');
     Exit;
   end;
 
@@ -1691,7 +1691,7 @@ var
 begin
   if FRoot = '' then
     Exit;
-  if SyncGitIgnore(FRoot, FProject.FileTypes, FProject.FolderTypes, LFile) then
+  if SyncGitIgnore(FRoot, FProject.IgnoredPaths, LFile) then
     AppendTerminal('== .gitignore actualizado: ' + LFile + ' ==' + sLineBreak)
   else
     AppendTerminal('No se pudo actualizar .gitignore en: ' + FRoot + sLineBreak);
@@ -1750,7 +1750,7 @@ begin
           C_TEXT, False, False);
         AddHelpLine('', C_TEXT_DIM, False, False);
         AddHelpLine('1. Crear repositorio local (git init)', C_TEXT, False, False);
-        AddHelpLine('2. Añadir todos los archivos (o solo los tipos marcados)',
+        AddHelpLine('2. Añadir todos los archivos (o según la selección guardada)',
           C_TEXT, False, False);
         AddHelpLine('3. Hacer el primer commit (con o sin mensaje)', C_TEXT, False, False);
         AddHelpLine('4. Configurar la URL del remoto (git remote add origin)',
@@ -1773,15 +1773,15 @@ begin
       AddHelpLine('Comando:', C_TEXT_DIM, True, False);
       if LCmd.WriteGitIgnore then
         AddHelpWrapped('Genera o actualiza el archivo .gitignore en la raíz del ' +
-          'proyecto según los tipos marcados (no ejecuta git).', C_ACCENT, False,
-          False)
+          'proyecto según los archivos y carpetas desmarcados (no ejecuta git).',
+          C_ACCENT, False, False)
       else
         AddHelpWrapped('git ' + LCmd.ArgsTemplate, C_ACCENT, False, True);
       if LCmd.UseScanFilter then
       begin
         AddHelpLine('', C_TEXT_DIM, False, False);
         AddHelpWrapped('Antes de ejecutar se genera/actualiza .gitignore con los ' +
-          'tipos marcados.', C_TERM_INFO, False, False);
+          'archivos y carpetas desmarcados.', C_TERM_INFO, False, False);
       end;
       if LCmd.Token <> '' then
       begin

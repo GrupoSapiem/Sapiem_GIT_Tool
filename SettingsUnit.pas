@@ -6,7 +6,6 @@ uses
   System.SysUtils, System.Classes, System.IniFiles, System.IOUtils;
 
 type
-  // Configuración global: se guarda una sola vez para toda la aplicación.
   TAppSettings = class
   private
     FContextMenu: Boolean;
@@ -42,7 +41,6 @@ type
     property SaveLog: Boolean read FSaveLog write FSaveLog;
   end;
 
-  // Configuración por proyecto: cada carpeta de repositorio tiene la suya.
   TProjectSettings = class
   private
     FRemoteUrl: string;
@@ -50,6 +48,7 @@ type
     FFileTypes: TStringList;
     FFolderTypes: TStringList;
     FUsedCommands: TStringList;
+    FIgnoredPaths: TStringList;
   public
     constructor Create;
     destructor Destroy; override;
@@ -61,9 +60,9 @@ type
     property FileTypes: TStringList read FFileTypes;
     property FolderTypes: TStringList read FFolderTypes;
     property UsedCommands: TStringList read FUsedCommands;
+    property IgnoredPaths: TStringList read FIgnoredPaths;
   end;
 
-  // Comando personalizado definido por el usuario (se agrega a un grupo).
   TCustomCommand = record
     Name: string;
     Description: string;
@@ -73,7 +72,7 @@ type
     Dangerous: Boolean;
     RefreshAfter: Boolean;
     UseScanFilter: Boolean;
-    Group: Integer; // 0 = General, 1 = Local, 2 = Remoto
+    Group: Integer;
   end;
   TCustomCommandArray = array of TCustomCommand;
 
@@ -85,7 +84,7 @@ function ProjectConfigFileName(const ARoot: string): string;
 function ProjectLogFileName(const ARoot: string): string;
 function FormatCommitStamp(const AFormat: string; ADateTime: TDateTime): string;
 procedure ScanProjectTypes(const ARoot: string; AExtensions, AFolders: TStrings);
-function SyncGitIgnore(const ARoot: string; AFileTypes, AFolderTypes: TStrings;
+function SyncGitIgnore(const ARoot: string; AIgnoredPaths: TStrings;
   out AFileName: string): Boolean;
 function LoadCustomCommands: TCustomCommandArray;
 procedure SaveCustomCommands(const ACommands: TCustomCommandArray);
@@ -100,7 +99,7 @@ uses
   System.Types, System.UITypes,
   FMX.Types, FMX.Controls, FMX.Forms, FMX.Layouts, FMX.StdCtrls,
   FMX.Edit, FMX.ComboEdit, FMX.ListBox, FMX.Objects, FMX.Graphics, FMX.Dialogs,
-  ThemeUnit, DialogsUnit;
+  FMX.TreeView, ThemeUnit, DialogsUnit;
 
 function ConfigFolder: string;
 begin
@@ -244,10 +243,10 @@ begin
     Result := System.IOUtils.TPath.Combine(ARoot, '.sapiemgit.log');
 end;
 
-function SyncGitIgnore(const ARoot: string; AFileTypes, AFolderTypes: TStrings;
+function SyncGitIgnore(const ARoot: string; AIgnoredPaths: TStrings;
   out AFileName: string): Boolean;
 const
-  CBegin = '# >>> Sapiem GIT Tool - tipos marcados';
+  CBegin = '# >>> Sapiem GIT Tool';
   CEnd = '# <<< Sapiem GIT Tool';
 var
   LExisting, LBlock: TStringList;
@@ -261,39 +260,16 @@ begin
   try
     LBlock := TStringList.Create;
     try
-      LBlock.Add(CBegin + ' (no editar esta seccion) >>>');
-      LBlock.Add('*');
-      LBlock.Add('!*/');
-      LBlock.Add('!.gitignore');
-      if AFileTypes <> nil then
-        for I := 0 to AFileTypes.Count - 1 do
+      LBlock.Add(CBegin + ' - archivos excluidos (no editar esta seccion) >>>');
+      if AIgnoredPaths <> nil then
+        for I := 0 to AIgnoredPaths.Count - 1 do
         begin
-          LValue := Trim(AFileTypes[I]).Replace('\', '/');
+          LValue := Trim(AIgnoredPaths[I]).Replace('\', '/');
           while (LValue <> '') and (LValue[1] = '/') do
             Delete(LValue, 1, 1);
           if LValue = '' then
             Continue;
-          if LValue[1] = '!' then
-            LValue := '*' + Copy(LValue, 2, MaxInt)
-          else if LValue[1] = '*' then
-            // Ya es un patrón glob; se usa tal cual.
-          else if LValue[1] = '.' then
-            LValue := '*' + LValue
-          else
-            LValue := '*.' + LValue;
-          LBlock.Add('!' + LValue);
-        end;
-      if AFolderTypes <> nil then
-        for I := 0 to AFolderTypes.Count - 1 do
-        begin
-          LValue := Trim(AFolderTypes[I]).Replace('\', '/');
-          while (LValue <> '') and (LValue[1] = '/') do
-            Delete(LValue, 1, 1);
-          while (LValue <> '') and (LValue[Length(LValue)] = '/') do
-            Delete(LValue, Length(LValue), 1);
-          if LValue = '' then
-            Continue;
-          LBlock.Add('!**/' + LValue + '/**');
+          LBlock.Add('/' + LValue);
         end;
       LBlock.Add('__history/');
       LBlock.Add('__recovery/');
@@ -445,7 +421,7 @@ var
         end;
       until FindNext(SR) <> 0;
     finally
-      FindClose(SR);
+      System.SysUtils.FindClose(SR);
     end;
   end;
 
@@ -653,6 +629,7 @@ begin
   FUsedCommands := TStringList.Create;
   FUsedCommands.Sorted := True;
   FUsedCommands.Duplicates := dupIgnore;
+  FIgnoredPaths := TStringList.Create;
 end;
 
 destructor TProjectSettings.Destroy;
@@ -660,6 +637,7 @@ begin
   FFileTypes.Free;
   FFolderTypes.Free;
   FUsedCommands.Free;
+  FIgnoredPaths.Free;
   inherited;
 end;
 
@@ -672,24 +650,26 @@ begin
   FFileTypes.Assign(ASource.FFileTypes);
   FFolderTypes.Assign(ASource.FFolderTypes);
   FUsedCommands.Assign(ASource.FUsedCommands);
+  FIgnoredPaths.Assign(ASource.FIgnoredPaths);
 end;
 
 procedure TProjectSettings.Load(const ARoot: string);
 var
   Ini: TIniFile;
-  LFile: string;
+  LFile, LItem: string;
+  I, LCount: Integer;
 begin
   FRemoteUrl := '';
   FRemoteBranch := 'main';
   FFileTypes.Clear;
   FFolderTypes.Clear;
   FUsedCommands.Clear;
+  FIgnoredPaths.Clear;
   if ARoot = '' then
     Exit;
   LFile := ExistingProjectConfigFileName(ARoot);
   if not TFile.Exists(LFile) then
   begin
-    // Migración única desde la configuración global de versiones anteriores.
     if TFile.Exists(SettingsFileName) then
     try
       Ini := TIniFile.Create(SettingsFileName);
@@ -714,6 +694,13 @@ begin
       FFileTypes.CommaText := Ini.ReadString('Scan', 'FileTypes', '');
       FFolderTypes.CommaText := Ini.ReadString('Scan', 'FolderTypes', '');
       FUsedCommands.CommaText := Ini.ReadString('Commands', 'Used', '');
+      LCount := Ini.ReadInteger('Ignore', 'Count', 0);
+      for I := 1 to LCount do
+      begin
+        LItem := Ini.ReadString('Ignore', 'Item' + IntToStr(I), '');
+        if LItem <> '' then
+          FIgnoredPaths.Add(LItem);
+      end;
     finally
       Ini.Free;
     end;
@@ -725,6 +712,7 @@ procedure TProjectSettings.Save(const ARoot: string);
 var
   Ini: TIniFile;
   LFile, LRoot: string;
+  I: Integer;
 begin
   if ARoot = '' then
     Exit;
@@ -737,6 +725,9 @@ begin
       Ini.WriteString('Scan', 'FileTypes', FFileTypes.CommaText);
       Ini.WriteString('Scan', 'FolderTypes', FFolderTypes.CommaText);
       Ini.WriteString('Commands', 'Used', FUsedCommands.CommaText);
+      Ini.WriteInteger('Ignore', 'Count', FIgnoredPaths.Count);
+      for I := 0 to FIgnoredPaths.Count - 1 do
+        Ini.WriteString('Ignore', 'Item' + IntToStr(I + 1), FIgnoredPaths[I]);
     finally
       Ini.Free;
     end;
@@ -757,7 +748,6 @@ type
     FWork: TAppSettings;
     FProj: TProjectSettings;
     FRoot: string;
-    FSuppressProfile: Boolean;
     FOpacityBar: TTrackBar;
     FOpacityLabel: TLabel;
     FFontCombo: TComboEdit;
@@ -772,34 +762,41 @@ type
     FBranchEdit: TEdit;
     FContextCheck: TCheckBox;
     FSaveLogCheck: TCheckBox;
-    FProfileCombo: TComboBox;
-    FProfileInfo: TLabel;
-    FExtAll: TStringList;
-    FFolderAll: TStringList;
-    FExtChecks: TStringList;
-    FFolderChecks: TStringList;
-    FExtHost: TLayout;
-    FFolderHost: TLayout;
+    FTypeTree: TTreeView;
+    FTreeSync: Boolean;
     procedure BtnSaveClick(Sender: TObject);
     procedure BtnCancelClick(Sender: TObject);
     procedure OpacityChange(Sender: TObject);
     procedure ReloadTypes(Sender: TObject);
+    procedure MarkAllClick(Sender: TObject);
+    procedure UnmarkAllClick(Sender: TObject);
+    procedure BuildTypeTree;
+    procedure AddTreeDir(AParent: TTreeViewItem; const ADir, ARelPrefix: string;
+      AIgnores: TStringList; AParentIgnored: Boolean);
+    function NewTreeItem(AParent: TTreeViewItem; const AText, ARel: string;
+      AChecked: Boolean): TTreeViewItem;
+    procedure TreeChangeCheck(Sender: TObject);
+    procedure SetSubtreeChecked(AItem: TTreeViewItem; AChecked: Boolean);
+    procedure SetAllTreeChecked(AChecked: Boolean);
+    procedure CollectTreeIgnores(ADest: TStrings);
+    procedure CollectItemIgnores(AItem: TTreeViewItem; ADest: TStrings);
+    function HasCheckedDescendant(AItem: TTreeViewItem): Boolean;
     procedure BuildTitleBar;
     procedure TitleMouseDown(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Single);
     procedure BuildUI;
-    procedure PopulateChecks(AHost: TLayout; AAll: TStringList;
-      ASelected: TStrings);
-    procedure CollectChecks(AHost: TLayout; ADest: TStrings);
     procedure UpdateOpacityLabel;
     procedure FontChanged(Sender: TObject);
     procedure ListFontChanged(Sender: TObject);
     procedure UpdateFontSizeLabel;
     procedure UpdateListFontSizeLabel;
-    procedure ReloadProfiles(const ASelect: string);
-    procedure ProfileSelected(Sender: TObject);
-    procedure BtnSaveProfileClick(Sender: TObject);
     procedure BtnEditCommandsClick(Sender: TObject);
+    procedure CheckBoxKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure TreeKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
+    procedure TreeItemKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
   public
     constructor Create(AOwner: TComponent; AGlobal: TAppSettings;
       AProject: TProjectSettings; const ARoot: string); reintroduce;
@@ -817,6 +814,8 @@ type
     FGroupCombo, FTokenCombo: TComboBox;
     FDangerCheck, FRefreshCheck, FScanCheck: TCheckBox;
     FBtnDelete: TFlatButton;
+    procedure CheckBoxKeyDown(Sender: TObject; var Key: Word;
+      var KeyChar: Char; Shift: TShiftState);
     procedure BuildTitleBar;
     procedure TitleMouseDown(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Single);
@@ -938,7 +937,7 @@ begin
   LClose.OnClick := BtnCancelClick;
 
   LDrag := TLayout.Create(Self);
-  LDrag.Parent := LTitleBar;
+  LDrag.Parent := Self;
   LDrag.Align := TAlignLayout.Client;
   LDrag.HitTest := True;
   LDrag.OnMouseDown := TitleMouseDown;
@@ -961,8 +960,7 @@ end;
 
 procedure TSettingsForm.BuildUI;
 var
-  LMain, LButtons, LLeft, LRight, LExtPanel,
-  LFoldPanel, LExtHeader, LFoldHeader, LProfileBar: TLayout;
+  LMain, LButtons, LLeft, LRight, LTreeHeader: TLayout;
   LBottom: TRectangle;
 begin
   Caption := 'Configuraci'#$F3'n - Sapiem GIT Tool';
@@ -978,7 +976,7 @@ begin
   LMain.Parent := Self;
   LMain.Align := TAlignLayout.Client;
 
-  LBottom := TRectangle.Create(Self);
+  LBottom := TRectangle.Create(LMain);
   LBottom.Parent := LMain;
   LBottom.Align := TAlignLayout.Bottom;
   LBottom.Height := 64;
@@ -1080,6 +1078,7 @@ begin
   FTimestampCheck.StyledSettings := FTimestampCheck.StyledSettings -
     [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
   FTimestampCheck.TextSettings.FontColor := C_TEXT;
+  FTimestampCheck.OnKeyDown := CheckBoxKeyDown;
 
   NewLabel(LLeft, 'Formato de fecha y hora:', 18, 258, C_TEXT_DIM);
   FFormatCombo := TComboEdit.Create(LLeft);
@@ -1115,6 +1114,7 @@ begin
   FContextCheck.StyledSettings := FContextCheck.StyledSettings -
     [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
   FContextCheck.TextSettings.FontColor := C_TEXT;
+  FContextCheck.OnKeyDown := CheckBoxKeyDown;
 
   FSaveLogCheck := TCheckBox.Create(LLeft);
   FSaveLogCheck.Parent := LLeft;
@@ -1127,6 +1127,7 @@ begin
   FSaveLogCheck.StyledSettings := FSaveLogCheck.StyledSettings -
     [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
   FSaveLogCheck.TextSettings.FontColor := C_TEXT;
+  FSaveLogCheck.OnKeyDown := CheckBoxKeyDown;
 
   with NewButton(LLeft, 'Volver a escanear la carpeta', 18, 528, 240) do
     OnClick := ReloadTypes;
@@ -1134,221 +1135,253 @@ begin
   with NewButton(LLeft, 'Editar comandos...', 18, 570, 240) do
     OnClick := BtnEditCommandsClick;
 
-  // Barra de perfiles (global): elegir un perfil predefinido o salvar el actual.
-  LProfileBar := TLayout.Create(LRight);
-  LProfileBar.Parent := LRight;
-  LProfileBar.Align := TAlignLayout.Top;
-  LProfileBar.Height := 56;
+  LTreeHeader := TLayout.Create(LRight);
+  LTreeHeader.Parent := LRight;
+  LTreeHeader.Align := TAlignLayout.Top;
+  LTreeHeader.Height := 64;
 
-  NewLabel(LProfileBar, 'Perfil de archivos:', 0, 12, C_TEXT_DIM);
-  FProfileCombo := TComboBox.Create(LProfileBar);
-  FProfileCombo.Parent := LProfileBar;
-  FProfileCombo.Position.X := 170;
-  FProfileCombo.Position.Y := 4;
-  FProfileCombo.Width := 215;
-  FProfileCombo.Height := 32;
-  FProfileCombo.OnChange := ProfileSelected;
+  with NewLabel(LTreeHeader,
+    'Desmarque lo que NO se sube a Git:',
+    0, 2, C_TEXT_DIM) do
+    TextSettings.WordWrap := False;
 
-  with NewButton(LProfileBar, 'Salvar', 396, 3, 100, True) do
-    OnClick := BtnSaveProfileClick;
+  with NewButton(LTreeHeader, 'Marcar todo', 0, 26, 130) do
+    OnClick := MarkAllClick;
 
-  FProfileInfo := NewLabel(LProfileBar, '', 130, 38, C_TEXT_DIM);
-  FProfileInfo.TextSettings.Font.Size := 9;
+  with NewButton(LTreeHeader, 'Desmarcar todo', 140, 26, 146) do
+    OnClick := UnmarkAllClick;
 
-  LExtPanel := TLayout.Create(LRight);
-  LExtPanel.Parent := LRight;
-  LExtPanel.Align := TAlignLayout.Left;
-  LExtPanel.Width := 270;
+  FTypeTree := TTreeView.Create(LRight);
+  FTypeTree.Parent := LRight;
+  FTypeTree.Align := TAlignLayout.Client;
+  FTypeTree.ShowCheckboxes := True;
+  FTypeTree.OnChangeCheck := TreeChangeCheck;
+  FTypeTree.Margins.Top := 4;
+  FTypeTree.Margins.Bottom := 4;
+  FTypeTree.OnKeyDown := TreeKeyDown;
 
-  LFoldPanel := TLayout.Create(LRight);
-  LFoldPanel.Parent := LRight;
-  LFoldPanel.Align := TAlignLayout.Client;
-  LFoldPanel.Margins.Left := 18;
-
-  LExtHeader := TLayout.Create(LExtPanel);
-  LExtHeader.Parent := LExtPanel;
-  LExtHeader.Align := TAlignLayout.Top;
-  LExtHeader.Height := 34;
-  with NewLabel(LExtHeader, 'Tipos de archivo', 10, 8, C_TEXT) do
-    TextSettings.Font.Style := [TFontStyle.fsBold];
-
-  LFoldHeader := TLayout.Create(LFoldPanel);
-  LFoldHeader.Parent := LFoldPanel;
-  LFoldHeader.Align := TAlignLayout.Top;
-  LFoldHeader.Height := 34;
-  with NewLabel(LFoldHeader, 'Carpetas', 10, 8, C_TEXT) do
-    TextSettings.Font.Style := [TFontStyle.fsBold];
-
-  FExtHost := TLayout.Create(Self);
-  FExtHost.Parent := LExtPanel;
-  FExtHost.Align := TAlignLayout.Client;
-  FExtHost.Margins.Left := 10;
-  FExtHost.Margins.Top := 4;
-  FExtHost.Margins.Right := 10;
-  FExtHost.Margins.Bottom := 10;
-
-  FFolderHost := TLayout.Create(Self);
-  FFolderHost.Parent := LFoldPanel;
-  FFolderHost.Align := TAlignLayout.Client;
-  FFolderHost.Margins.Left := 10;
-  FFolderHost.Margins.Top := 4;
-  FFolderHost.Margins.Right := 10;
-  FFolderHost.Margins.Bottom := 10;
-
-  FExtAll := TStringList.Create;
-  FFolderAll := TStringList.Create;
-  ScanProjectTypes(FRoot, FExtAll, FFolderAll);
-  PopulateChecks(FExtHost, FExtAll, FProj.FileTypes);
-  PopulateChecks(FFolderHost, FFolderAll, FProj.FolderTypes);
-  ReloadProfiles('');
+  BuildTypeTree;
   UpdateOpacityLabel;
   UpdateFontSizeLabel;
   UpdateListFontSizeLabel;
   FontChanged(nil);
 end;
 
-procedure TSettingsForm.PopulateChecks(AHost: TLayout; AAll: TStringList;
-  ASelected: TStrings);
-var
-  LScroll: TVertScrollBox;
-  LContent: TLayout;
-  I: Integer;
-  LChk: TCheckBox;
-  LUnion: TStringList;
-  LChecks: TStringList;
+function TSettingsForm.NewTreeItem(AParent: TTreeViewItem;
+  const AText, ARel: string; AChecked: Boolean): TTreeViewItem;
 begin
-  while AHost.ControlsCount > 0 do
-    AHost.Controls[0].Free;
-  if AHost = FExtHost then
-    LChecks := FExtChecks
+  Result := TTreeViewItem.Create(FTypeTree);
+  if AParent <> nil then
+    Result.Parent := AParent
   else
-    LChecks := FFolderChecks;
-  LChecks.Clear;
-  LUnion := TStringList.Create;
-  try
-    LUnion.Sorted := True;
-    LUnion.Duplicates := dupIgnore;
-    LUnion.AddStrings(AAll);
-    LUnion.AddStrings(ASelected);
-    AAll.Assign(LUnion);
-  finally
-    LUnion.Free;
-  end;
-
-  LScroll := TVertScrollBox.Create(AHost);
-  LScroll.Parent := AHost;
-  LScroll.Align := TAlignLayout.Client;
-
-  LContent := TLayout.Create(LScroll);
-  LContent.Parent := LScroll;
-  LContent.Align := TAlignLayout.Top;
-  if AAll.Count < 1 then
-    LContent.Height := 36
-  else
-    LContent.Height := AAll.Count * 30 + 6;
-
-  for I := 0 to AAll.Count - 1 do
-  begin
-    LChk := TCheckBox.Create(LContent);
-    LChk.Parent := LContent;
-    LChk.Position.X := 4;
-    LChk.Position.Y := 2 + I * 30;
-    LChk.Width := 220;
-    LChk.Height := 28;
-    LChk.Text := AAll[I];
-    LChk.Tag := I;
-    LChk.IsChecked := ASelected.IndexOf(AAll[I]) >= 0;
-    LChecks.AddObject(AAll[I], LChk);
-    LChk.StyledSettings := LChk.StyledSettings -
-      [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
-    LChk.TextSettings.FontColor := C_TEXT;
-  end;
-  if (FFontCombo <> nil) and (FFontSizeBar <> nil) then
-    ApplyAppFont(LContent, Trim(FFontCombo.Text), Round(FFontSizeBar.Value));
+    Result.Parent := FTypeTree;
+  Result.Text := AText;
+  Result.TagString := ARel;
+  Result.IsChecked := AChecked;
+  Result.TabStop := True;
+  Result.OnKeyDown := TreeItemKeyDown;
 end;
 
-procedure TSettingsForm.CollectChecks(AHost: TLayout; ADest: TStrings);
+procedure TSettingsForm.AddTreeDir(AParent: TTreeViewItem;
+  const ADir, ARelPrefix: string; AIgnores: TStringList;
+  AParentIgnored: Boolean);
+const
+  CMaxDepth = 16;
+var
+  LDirs, LFiles: TStringList;
+  I: Integer;
+  LName, LRel: string;
+  LItem: TTreeViewItem;
+  LIgnored: Boolean;
+  LDirArray, LFileArray: TArray<string>;
+begin
+  LDirs := TStringList.Create;
+  LFiles := TStringList.Create;
+  try
+    try
+      LDirArray := TDirectory.GetDirectories(ADir);
+    except
+      SetLength(LDirArray, 0);
+    end;
+    try
+      LFileArray := TDirectory.GetFiles(ADir);
+    except
+      SetLength(LFileArray, 0);
+    end;
+
+    for I := 0 to High(LDirArray) do
+    begin
+      LName := System.SysUtils.ExtractFileName(
+        System.SysUtils.ExcludeTrailingPathDelimiter(LDirArray[I]));
+      if LName = '' then
+        Continue;
+      if SameText(LName, '.git') or SameText(LName, '__history') or
+        SameText(LName, '__recovery') then
+        Continue;
+      LDirs.Add(LName);
+    end;
+    for I := 0 to High(LFileArray) do
+    begin
+      LName := System.SysUtils.ExtractFileName(LFileArray[I]);
+      if LName = '' then
+        Continue;
+      if SameText(LName, '.gitignore') or SameText(LName, '.sapiemgit.ini') or
+        SameText(LName, '.sapiemgit.log') then
+        Continue;
+      LFiles.Add(LName);
+    end;
+    LDirs.Sort;
+    LFiles.Sort;
+
+    for I := 0 to LDirs.Count - 1 do
+    begin
+      LName := LDirs[I];
+      LRel := ARelPrefix + LName + '/';
+      LIgnored := AParentIgnored or (AIgnores.IndexOf(LRel) >= 0);
+      LItem := NewTreeItem(AParent, LName + '/', LRel, not LIgnored);
+      if ARelPrefix.CountChar('/') < CMaxDepth then
+        AddTreeDir(LItem, System.IOUtils.TPath.Combine(ADir, LName), LRel, AIgnores, LIgnored);
+    end;
+
+    for I := 0 to LFiles.Count - 1 do
+    begin
+      LName := LFiles[I];
+      LRel := ARelPrefix + LName;
+      LIgnored := AParentIgnored or (AIgnores.IndexOf(LRel) >= 0);
+      NewTreeItem(AParent, LName, LRel, not LIgnored);
+    end;
+  finally
+    LDirs.Free;
+    LFiles.Free;
+  end;
+end;
+
+procedure TSettingsForm.BuildTypeTree;
+var
+  LIgnores: TStringList;
+  I: Integer;
+  LValue: string;
+begin
+  if FTypeTree = nil then
+    Exit;
+  FTreeSync := True;
+  try
+    FTypeTree.Clear;
+    LIgnores := TStringList.Create;
+    try
+      LIgnores.Sorted := True;
+      LIgnores.Duplicates := dupIgnore;
+      for I := 0 to FProj.IgnoredPaths.Count - 1 do
+      begin
+        LValue := Trim(FProj.IgnoredPaths[I]).Replace('\', '/');
+        while (LValue <> '') and (LValue[1] = '/') do
+          Delete(LValue, 1, 1);
+        if LValue <> '' then
+          LIgnores.Add(LValue);
+      end;
+      AddTreeDir(nil, FRoot, '', LIgnores, False);
+    finally
+      LIgnores.Free;
+    end;
+  finally
+    FTreeSync := False;
+  end;
+end;
+
+procedure TSettingsForm.SetSubtreeChecked(AItem: TTreeViewItem;
+  AChecked: Boolean);
 var
   I: Integer;
-  LChecks: TStringList;
+begin
+  AItem.IsChecked := AChecked;
+  for I := 0 to AItem.Count - 1 do
+    SetSubtreeChecked(AItem[I], AChecked);
+end;
+
+procedure TSettingsForm.TreeChangeCheck(Sender: TObject);
+var
+  LItem: TTreeViewItem;
+  I: Integer;
+begin
+  if FTreeSync then
+    Exit;
+  if not (Sender is TTreeViewItem) then
+    Exit;
+  LItem := TTreeViewItem(Sender);
+  if (LItem.TagString = '') or
+    (LItem.TagString[Length(LItem.TagString)] <> '/') then
+    Exit;
+  FTreeSync := True;
+  try
+    for I := 0 to LItem.Count - 1 do
+      SetSubtreeChecked(LItem[I], LItem.IsChecked);
+  finally
+    FTreeSync := False;
+  end;
+end;
+
+procedure TSettingsForm.SetAllTreeChecked(AChecked: Boolean);
+var
+  I: Integer;
+begin
+  if FTypeTree = nil then
+    Exit;
+  FTreeSync := True;
+  try
+    for I := 0 to FTypeTree.Count - 1 do
+      SetSubtreeChecked(FTypeTree.Items[I], AChecked);
+  finally
+    FTreeSync := False;
+  end;
+end;
+
+procedure TSettingsForm.MarkAllClick(Sender: TObject);
+begin
+  SetAllTreeChecked(True);
+end;
+
+procedure TSettingsForm.UnmarkAllClick(Sender: TObject);
+begin
+  SetAllTreeChecked(False);
+end;
+
+function TSettingsForm.HasCheckedDescendant(AItem: TTreeViewItem): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to AItem.Count - 1 do
+    if AItem[I].IsChecked or HasCheckedDescendant(AItem[I]) then
+      Exit(True);
+  Result := False;
+end;
+
+procedure TSettingsForm.CollectItemIgnores(AItem: TTreeViewItem;
+  ADest: TStrings);
+var
+  I: Integer;
+begin
+  if not AItem.IsChecked then
+  begin
+    if (AItem.Count = 0) or (not HasCheckedDescendant(AItem)) then
+    begin
+      if AItem.TagString <> '' then
+        ADest.Add(AItem.TagString);
+      Exit;
+    end;
+  end;
+  for I := 0 to AItem.Count - 1 do
+    CollectItemIgnores(AItem[I], ADest);
+end;
+
+procedure TSettingsForm.CollectTreeIgnores(ADest: TStrings);
+var
+  I: Integer;
 begin
   ADest.Clear;
-  if AHost = FExtHost then
-    LChecks := FExtChecks
-  else
-    LChecks := FFolderChecks;
-  for I := 0 to LChecks.Count - 1 do
-    if TCheckBox(LChecks.Objects[I]).IsChecked then
-      ADest.Add(LChecks[I]);
-end;
-
-procedure TSettingsForm.ReloadProfiles(const ASelect: string);
-var
-  I: Integer;
-begin
-  FSuppressProfile := True;
-  try
-    FProfileCombo.Items.Clear;
-    FSource.GetProfileNames(FProfileCombo.Items);
-    I := FProfileCombo.Items.IndexOf(ASelect);
-    if I >= 0 then
-      FProfileCombo.ItemIndex := I
-    else
-      FProfileCombo.ItemIndex := -1;
-  finally
-    FSuppressProfile := False;
-  end;
-end;
-
-procedure TSettingsForm.ProfileSelected(Sender: TObject);
-var
-  I: Integer;
-  LName: string;
-  LExt, LFold: TStringList;
-begin
-  if FSuppressProfile then
+  if FTypeTree = nil then
     Exit;
-  I := FProfileCombo.ItemIndex;
-  if I < 0 then
-    Exit;
-  LName := FProfileCombo.Items[I];
-  LExt := TStringList.Create;
-  LFold := TStringList.Create;
-  try
-    if not FSource.LoadProfile(LName, LExt, LFold) then
-      Exit;
-    PopulateChecks(FExtHost, FExtAll, LExt);
-    PopulateChecks(FFolderHost, FFolderAll, LFold);
-    FProfileInfo.Text := 'Perfil aplicado: ' + LName;
-  finally
-    LExt.Free;
-    LFold.Free;
-  end;
-end;
-
-procedure TSettingsForm.BtnSaveProfileClick(Sender: TObject);
-var
-  LName: string;
-  LExt, LFold: TStringList;
-begin
-  if not AskParameter(Self, 'Guardar perfil de archivos',
-    'Nombre del perfil (Ej. Delphi proyecto, Python proyecto):', '', LName) then
-    Exit;
-  LName := Trim(LName);
-  if LName = '' then
-    Exit;
-  LExt := TStringList.Create;
-  LFold := TStringList.Create;
-  try
-    CollectChecks(FExtHost, LExt);
-    CollectChecks(FFolderHost, LFold);
-    FSource.SaveProfile(LName, LExt, LFold);
-    ReloadProfiles(LName);
-    FProfileInfo.Text := 'Perfil guardado: ' + LName;
-  finally
-    LExt.Free;
-    LFold.Free;
-  end;
+  for I := 0 to FTypeTree.Count - 1 do
+    CollectItemIgnores(FTypeTree.Items[I], ADest);
 end;
 
 procedure TSettingsForm.UpdateOpacityLabel;
@@ -1390,12 +1423,9 @@ end;
 
 procedure TSettingsForm.ReloadTypes(Sender: TObject);
 begin
-  CollectChecks(FExtHost, FProj.FileTypes);
-  CollectChecks(FFolderHost, FProj.FolderTypes);
+  CollectTreeIgnores(FProj.IgnoredPaths);
   FWork.Opacity := Round(FOpacityBar.Value);
-  ScanProjectTypes(FRoot, FExtAll, FFolderAll);
-  PopulateChecks(FExtHost, FExtAll, FProj.FileTypes);
-  PopulateChecks(FFolderHost, FFolderAll, FProj.FolderTypes);
+  BuildTypeTree;
 end;
 
 procedure TSettingsForm.BtnCancelClick(Sender: TObject);
@@ -1405,8 +1435,7 @@ end;
 
 procedure TSettingsForm.BtnSaveClick(Sender: TObject);
 begin
-  CollectChecks(FExtHost, FProj.FileTypes);
-  CollectChecks(FFolderHost, FProj.FolderTypes);
+  CollectTreeIgnores(FProj.IgnoredPaths);
   FWork.Opacity := Round(FOpacityBar.Value);
   FWork.AppendTimestamp := FTimestampCheck.IsChecked;
   if Trim(FFormatCombo.Text) <> '' then
@@ -1433,8 +1462,6 @@ begin
   FSource := AGlobal;
   FProjSource := AProject;
   FRoot := ARoot;
-  FExtChecks := TStringList.Create;
-  FFolderChecks := TStringList.Create;
   FWork := TAppSettings.Create;
   FWork.Assign(AGlobal);
   FProj := TProjectSettings.Create;
@@ -1444,8 +1471,6 @@ end;
 
 destructor TSettingsForm.Destroy;
 begin
-  FExtChecks.Free;
-  FFolderChecks.Free;
   FWork.Free;
   FProj.Free;
   inherited;
@@ -1458,6 +1483,53 @@ begin
   LCommands := LoadCustomCommands;
   if ShowCommandEditorDialog(Self, LCommands) then
     SaveCustomCommands(LCommands);
+end;
+
+procedure TSettingsForm.CheckBoxKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = 32 then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if Sender is TCheckBox then
+      TCheckBox(Sender).IsChecked := not TCheckBox(Sender).IsChecked;
+  end;
+end;
+
+procedure TSettingsForm.TreeItemKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+var
+  LItem: TTreeViewItem;
+begin
+  if Key = 32 then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if Sender is TTreeViewItem then
+    begin
+      LItem := TTreeViewItem(Sender);
+      LItem.IsChecked := not LItem.IsChecked;
+    end;
+  end;
+end;
+
+procedure TSettingsForm.TreeKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+var
+  LItem: TTreeViewItem;
+begin
+  if Key = 32 then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if Sender is TTreeView then
+    begin
+      LItem := TTreeView(Sender).Selected;
+      if LItem <> nil then
+        LItem.IsChecked := not LItem.IsChecked;
+    end;
+  end;
 end;
 
 { TCommandsForm }
@@ -1518,7 +1590,7 @@ begin
   LClose.OnClick := BtnCancelClick;
 
   LDrag := TLayout.Create(Self);
-  LDrag.Parent := LTitleBar;
+  LDrag.Parent := Self;
   LDrag.Align := TAlignLayout.Client;
   LDrag.HitTest := True;
   LDrag.OnMouseDown := TitleMouseDown;
@@ -1558,7 +1630,7 @@ begin
   LMain.Parent := Self;
   LMain.Align := TAlignLayout.Client;
 
-  LBottom := TRectangle.Create(Self);
+  LBottom := TRectangle.Create(LMain);
   LBottom.Parent := LMain;
   LBottom.Align := TAlignLayout.Bottom;
   LBottom.Height := 64;
@@ -1631,13 +1703,13 @@ begin
   FGroupCombo.Items.Add('Local');
   FGroupCombo.Items.Add('Remoto');
 
-  NewLabel(LRight, 'Descripción / ayuda:', 0, 132, C_TEXT_DIM);
+  NewLabel(LRight, 'Descripcion / ayuda:', 0, 132, C_TEXT_DIM);
   FDescEdit := NewEdit(LRight, 0, 154, 560);
 
   NewLabel(LRight, 'Comando (sin el "git" inicial):', 0, 198, C_TEXT_DIM);
   FArgsEdit := NewEdit(LRight, 0, 220, 560);
 
-  NewLabel(LRight, 'Parámetro solicitado (opcional):', 0, 264, C_TEXT_DIM);
+  NewLabel(LRight, 'Parametro solicitado (opcional):', 0, 264, C_TEXT_DIM);
   FTokenCombo := TComboBox.Create(LRight);
   FTokenCombo.Parent := LRight;
   FTokenCombo.Position.X := 0;
@@ -1658,10 +1730,11 @@ begin
   FDangerCheck.Position.Y := 400;
   FDangerCheck.Width := 180;
   FDangerCheck.Height := 28;
-  FDangerCheck.Text := 'Acción peligrosa';
+  FDangerCheck.Text := 'Accion peligrosa';
   FDangerCheck.StyledSettings := FDangerCheck.StyledSettings -
     [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
   FDangerCheck.TextSettings.FontColor := C_TEXT;
+  FDangerCheck.OnKeyDown := CheckBoxKeyDown;
 
   FRefreshCheck := TCheckBox.Create(LRight);
   FRefreshCheck.Parent := LRight;
@@ -1673,6 +1746,7 @@ begin
   FRefreshCheck.StyledSettings := FRefreshCheck.StyledSettings -
     [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
   FRefreshCheck.TextSettings.FontColor := C_TEXT;
+  FRefreshCheck.OnKeyDown := CheckBoxKeyDown;
 
   FScanCheck := TCheckBox.Create(LRight);
   FScanCheck.Parent := LRight;
@@ -1684,6 +1758,7 @@ begin
   FScanCheck.StyledSettings := FScanCheck.StyledSettings -
     [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
   FScanCheck.TextSettings.FontColor := C_TEXT;
+  FScanCheck.OnKeyDown := CheckBoxKeyDown;
 
   LHint := NewLabel(LRight,
     'Marcadores disponibles: {msg} mensaje, {branch} rama, {url} remoto, ' +
@@ -1872,6 +1947,18 @@ end;
 procedure TCommandsForm.BtnCancelClick(Sender: TObject);
 begin
   ModalResult := mrCancel;
+end;
+
+procedure TCommandsForm.CheckBoxKeyDown(Sender: TObject; var Key: Word;
+  var KeyChar: Char; Shift: TShiftState);
+begin
+  if Key = 32 then
+  begin
+    Key := 0;
+    KeyChar := #0;
+    if Sender is TCheckBox then
+      TCheckBox(Sender).IsChecked := not TCheckBox(Sender).IsChecked;
+  end;
 end;
 
 constructor TCommandsForm.Create(AOwner: TComponent;

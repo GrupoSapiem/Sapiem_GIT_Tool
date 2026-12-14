@@ -3313,27 +3313,22 @@ object TStyleContainer
       object TRectangle
         StyleName = 'background'
         Align = Center
-        Fill.Kind = Gradient
-        Fill.Gradient.Points = <
-          item
-            Color = xFFBCBCBC
-            Offset = 0.000000000000000000
-          end
-          item
-            Color = xFFEEEEEE
-            Offset = 1.000000000000000000
-          end>
+        Fill.Kind = Solid
+        Fill.Color = xFF1B2230
         Locked = True
         HitTest = False
         Size.Width = 15.000000000000000000
         Size.Height = 15.000000000000000000
         Size.PlatformDefault = False
-        Stroke.Color = xFF1D1D1D
+        Stroke.Color = xFF2D8CFF
+        Stroke.Thickness = 1.000000000000000000
+        XRadius = 2.000000000000000000
+        YRadius = 2.000000000000000000
         object TColorAnimation
           Duration = 0.200000002980232200
           PropertyName = 'Stroke.Color'
-          StartValue = xFF1D1D1D
-          StopValue = xFF1283C6
+          StartValue = xFF2D8CFF
+          StopValue = xFF6DB3FF
           Trigger = 'IsMouseOver=true;IsPressed=false'
           TriggerInverse = 'IsMouseOver=false;IsPressed=false'
         end
@@ -3354,8 +3349,8 @@ object TStyleContainer
           Fill.Color = x002828F5
           Locked = True
           HitTest = False
-          Size.Width = 13.000000000000000000
-          Size.Height = 13.000000000000000000
+          Size.Width = 10.000000000000000000
+          Size.Height = 10.000000000000000000
           Size.PlatformDefault = False
           Stroke.Kind = None
           object TColorAnimation

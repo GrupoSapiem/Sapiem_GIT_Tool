@@ -1,15 +1,20 @@
-﻿# >>> Sapiem GIT Tool - tipos marcados (no editar esta seccion) >>>
-*
-!*/
-!.gitignore
-!*.dpr
-!*.dproj
-!*.ico
-!*.pas
-!*.png
-!*.rc
-!*.style
-!*.txt
+﻿# >>> Sapiem GIT Tool - archivos excluidos (no editar esta seccion) >>>
+/ContextMenuUnit.dcu
+/DialogsUnit.dcu
+/GitRunner.dcu
+/MainUnit.dcu
+/prompt.txt
+/SapiemGitApp.RES
+/SapiemGitTool.~dsk
+/SapiemGitTool.dproj.local
+/SapiemGitTool.dsk
+/SapiemGitTool.dsv
+/SapiemGitTool.exe
+/SapiemGitTool.otares
+/SapiemGitTool.res
+/SapiemGitTool.rsm
+/SettingsUnit.dcu
+/ThemeUnit.dcu
 __history/
 __recovery/
 .sapiemgit.ini
