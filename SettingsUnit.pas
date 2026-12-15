@@ -674,8 +674,6 @@ begin
     try
       Ini := TIniFile.Create(SettingsFileName);
       try
-        FRemoteUrl := Ini.ReadString('Remote', 'Url', '');
-        FRemoteBranch := Ini.ReadString('Remote', 'Branch', 'main');
         FFileTypes.CommaText := Ini.ReadString('Scan', 'FileTypes', '');
         FFolderTypes.CommaText := Ini.ReadString('Scan', 'FolderTypes', '');
         FUsedCommands.CommaText := Ini.ReadString('Commands', 'Used', '');
@@ -764,6 +762,8 @@ type
     FSaveLogCheck: TCheckBox;
     FTypeTree: TTreeView;
     FTreeSync: Boolean;
+    FProfileCombo: TComboBox;
+    FProfileLoading: Boolean;
     procedure BtnSaveClick(Sender: TObject);
     procedure BtnCancelClick(Sender: TObject);
     procedure OpacityChange(Sender: TObject);
@@ -797,6 +797,15 @@ type
       var KeyChar: Char; Shift: TShiftState);
     procedure TreeItemKeyDown(Sender: TObject; var Key: Word;
       var KeyChar: Char; Shift: TShiftState);
+    procedure ProfileComboChange(Sender: TObject);
+    procedure ProfileSaveClick(Sender: TObject);
+    procedure RefreshProfileCombo;
+    procedure ApplyProfileExtensions(const AName: string);
+    function ApplyExtensionsToItem(AItem: TTreeViewItem;
+      AExt: TStringList): Boolean;
+    procedure ExpandAllItems(AItem: TTreeViewItem);
+    procedure CollectCheckedExtensions(ADest: TStrings);
+    procedure CollectCheckedExtsFromItem(AItem: TTreeViewItem; ADest: TStrings);
   public
     constructor Create(AOwner: TComponent; AGlobal: TAppSettings;
       AProject: TProjectSettings; const ARoot: string); reintroduce;
@@ -833,6 +842,28 @@ type
     constructor Create(AOwner: TComponent;
       const ACommands: TCustomCommandArray); reintroduce;
     property Commands: TCustomCommandArray read FResult;
+  end;
+
+  TProfileSaveAction = (psaNone, psaNew, psaUpdate);
+
+  TProfileNameDialog = class(TForm)
+  private
+    FCurrentProfile: string;
+    FEdit: TEdit;
+    FAction: TProfileSaveAction;
+    FName: string;
+    procedure BuildTitleBar;
+    procedure TitleMouseDown(Sender: TObject; Button: TMouseButton;
+      Shift: TShiftState; X, Y: Single);
+    procedure BuildUI;
+    procedure BtnNewClick(Sender: TObject);
+    procedure BtnUpdateClick(Sender: TObject);
+    procedure BtnCancelClick(Sender: TObject);
+  public
+    constructor Create(AOwner: TComponent; const ACurrentProfile: string);
+      reintroduce;
+    property Action: TProfileSaveAction read FAction;
+    property ProfileName: string read FName;
   end;
 
 function NewLabel(AParent: TControl; const AText: string; AX, AY: Single;
@@ -891,6 +922,191 @@ begin
   ACombo.Items.Add('Liberation Sans');
   ACombo.Items.Add('Noto Sans');
   ACombo.Items.Add('Ubuntu');
+end;
+
+procedure TProfileNameDialog.BuildTitleBar;
+var
+  LTitleBar, LAccent: TRectangle;
+  LDrag: TLayout;
+  LTitle: TLabel;
+  LClose: TFlatButton;
+begin
+  LTitleBar := TRectangle.Create(Self);
+  LTitleBar.Parent := Self;
+  LTitleBar.Align := TAlignLayout.Top;
+  LTitleBar.Height := 44;
+  LTitleBar.Fill.Color := C_TITLEBAR;
+  LTitleBar.Stroke.Kind := TBrushKind.None;
+
+  LAccent := TRectangle.Create(Self);
+  LAccent.Parent := LTitleBar;
+  LAccent.Align := TAlignLayout.Bottom;
+  LAccent.Height := 2;
+  LAccent.Fill.Color := C_ACCENT;
+  LAccent.Stroke.Kind := TBrushKind.None;
+  LAccent.HitTest := False;
+
+  LClose := TFlatButton.Create(Self);
+  LClose.Parent := LTitleBar;
+  LClose.Align := TAlignLayout.Right;
+  LClose.Width := 46;
+  LClose.Margins.Top := 5;
+  LClose.Margins.Bottom := 5;
+  LClose.Margins.Right := 4;
+  LClose.Text := #$2715;
+  LClose.Chromeless := True;
+  LClose.Danger := True;
+  LClose.TabStop := False;
+  LClose.CanFocus := False;
+  LClose.OnClick := BtnCancelClick;
+
+  LDrag := TLayout.Create(Self);
+  LDrag.Parent := Self;
+  LDrag.Align := TAlignLayout.Client;
+  LDrag.HitTest := True;
+  LDrag.OnMouseDown := TitleMouseDown;
+
+  LTitle := TLabel.Create(Self);
+  LTitle.Parent := LDrag;
+  LTitle.Align := TAlignLayout.Client;
+  LTitle.Margins.Left := 14;
+  LTitle.Margins.Right := 8;
+  LTitle.Text := 'Salvar perfil de estructura - Sapiem GIT Tool';
+  LTitle.TextSettings.FontColor := C_TEXT;
+  LTitle.TextSettings.Font.Style := [TFontStyle.fsBold];
+  LTitle.TextSettings.VertAlign := TTextAlign.Center;
+  LTitle.TextSettings.WordWrap := False;
+  LTitle.TextSettings.Trimming := TTextTrimming.Character;
+  LTitle.StyledSettings := LTitle.StyledSettings -
+    [TStyledSetting.FontColor, TStyledSetting.Family, TStyledSetting.Size];
+  LTitle.HitTest := False;
+end;
+
+procedure TProfileNameDialog.TitleMouseDown(Sender: TObject;
+  Button: TMouseButton; Shift: TShiftState; X, Y: Single);
+begin
+  if Button = TMouseButton.mbLeft then
+    StartFormDrag(Self);
+end;
+
+procedure TProfileNameDialog.BuildUI;
+var
+  LMain, LButtons, LContent: TLayout;
+  LBottom: TRectangle;
+begin
+  Caption := 'Salvar perfil de estructura - Sapiem GIT Tool';
+  Width := 600;
+  Height := 260;
+  BorderStyle := TFmxFormBorderStyle.None;
+  Position := TFormPosition.ScreenCenter;
+  Fill.Color := C_BG;
+
+  BuildTitleBar;
+
+  LMain := TLayout.Create(Self);
+  LMain.Parent := Self;
+  LMain.Align := TAlignLayout.Client;
+
+  LBottom := TRectangle.Create(LMain);
+  LBottom.Parent := LMain;
+  LBottom.Align := TAlignLayout.Bottom;
+  LBottom.Height := 64;
+  LBottom.Fill.Color := C_TITLEBAR;
+  LBottom.Stroke.Kind := TBrushKind.None;
+
+  LButtons := TLayout.Create(LBottom);
+  LButtons.Parent := LBottom;
+  LButtons.Align := TAlignLayout.Right;
+  LButtons.Width := 452;
+  LButtons.Margins.Right := 16;
+  LButtons.Margins.Top := 14;
+  LButtons.Margins.Bottom := 14;
+
+  with NewButton(LButtons, 'Salvar nuevo', 0, 0, 140, True) do
+    OnClick := BtnNewClick;
+
+  with NewButton(LButtons, 'Actualizar actual', 150, 0, 156) do
+    OnClick := BtnUpdateClick;
+
+  with NewButton(LButtons, 'Cancelar', 316, 0, 120) do
+    OnClick := BtnCancelClick;
+
+  LContent := TLayout.Create(LMain);
+  LContent.Parent := LMain;
+  LContent.Align := TAlignLayout.Client;
+  LContent.Margins.Left := 20;
+  LContent.Margins.Top := 18;
+  LContent.Margins.Right := 20;
+  LContent.Margins.Bottom := 12;
+
+  NewLabel(LContent,
+    'Nombre del perfil (se guarda seg'#$FA'n los tipos de archivo marcados):',
+    0, 0, C_TEXT_DIM);
+  FEdit := NewEdit(LContent, 0, 30, 540);
+  FEdit.Text := FCurrentProfile;
+
+  ApplyAppFont(Self, AppFontFamily, AppFontSize);
+end;
+
+procedure TProfileNameDialog.BtnNewClick(Sender: TObject);
+begin
+  FName := Trim(FEdit.Text);
+  if FName = '' then
+  begin
+    ShowMessage('Ingrese un nombre para el perfil.');
+    FEdit.SetFocus;
+    Exit;
+  end;
+  FAction := psaNew;
+  ModalResult := mrOk;
+end;
+
+procedure TProfileNameDialog.BtnUpdateClick(Sender: TObject);
+begin
+  if Trim(FCurrentProfile) = '' then
+  begin
+    ShowMessage('No hay un perfil seleccionado en la lista para actualizar.');
+    Exit;
+  end;
+  FName := FCurrentProfile;
+  FAction := psaUpdate;
+  ModalResult := mrOk;
+end;
+
+procedure TProfileNameDialog.BtnCancelClick(Sender: TObject);
+begin
+  FAction := psaNone;
+  ModalResult := mrCancel;
+end;
+
+constructor TProfileNameDialog.Create(AOwner: TComponent;
+  const ACurrentProfile: string);
+begin
+  inherited CreateNew(AOwner);
+  FCurrentProfile := ACurrentProfile;
+  FAction := psaNone;
+  FName := '';
+  BuildUI;
+end;
+
+function ShowProfileNameDialog(AOwner: TComponent;
+  const ACurrentProfile: string; out AName: string): TProfileSaveAction;
+var
+  LForm: TProfileNameDialog;
+begin
+  AName := '';
+  LForm := TProfileNameDialog.Create(AOwner, ACurrentProfile);
+  try
+    if LForm.ShowModal = mrOk then
+    begin
+      Result := LForm.Action;
+      AName := LForm.ProfileName;
+    end
+    else
+      Result := psaNone;
+  finally
+    LForm.Free;
+  end;
 end;
 
 procedure TSettingsForm.TitleMouseDown(Sender: TObject; Button: TMouseButton;
@@ -1138,7 +1354,7 @@ begin
   LTreeHeader := TLayout.Create(LRight);
   LTreeHeader.Parent := LRight;
   LTreeHeader.Align := TAlignLayout.Top;
-  LTreeHeader.Height := 64;
+  LTreeHeader.Height := 124;
 
   with NewLabel(LTreeHeader,
     'Desmarque lo que NO se sube a Git:',
@@ -1151,6 +1367,19 @@ begin
   with NewButton(LTreeHeader, 'Desmarcar todo', 140, 26, 146) do
     OnClick := UnmarkAllClick;
 
+  NewLabel(LTreeHeader, 'Perfil de estructura:', 0, 64, C_TEXT_DIM);
+
+  FProfileCombo := TComboBox.Create(LTreeHeader);
+  FProfileCombo.Parent := LTreeHeader;
+  FProfileCombo.Position.X := 0;
+  FProfileCombo.Position.Y := 86;
+  FProfileCombo.Width := 256;
+  FProfileCombo.Height := 30;
+  FProfileCombo.OnChange := ProfileComboChange;
+
+  with NewButton(LTreeHeader, 'Salvar perfil', 266, 84, 150) do
+    OnClick := ProfileSaveClick;
+
   FTypeTree := TTreeView.Create(LRight);
   FTypeTree.Parent := LRight;
   FTypeTree.Align := TAlignLayout.Client;
@@ -1161,6 +1390,7 @@ begin
   FTypeTree.OnKeyDown := TreeKeyDown;
 
   BuildTypeTree;
+  RefreshProfileCombo;
   UpdateOpacityLabel;
   UpdateFontSizeLabel;
   UpdateListFontSizeLabel;
@@ -1529,6 +1759,188 @@ begin
       if LItem <> nil then
         LItem.IsChecked := not LItem.IsChecked;
     end;
+  end;
+end;
+
+procedure TSettingsForm.RefreshProfileCombo;
+var
+  LNames: TStringList;
+  LKeep: string;
+  I: Integer;
+begin
+  if FProfileCombo = nil then
+    Exit;
+  LKeep := '';
+  if FProfileCombo.ItemIndex >= 0 then
+    LKeep := FProfileCombo.Items[FProfileCombo.ItemIndex];
+  FProfileLoading := True;
+  try
+    LNames := TStringList.Create;
+    try
+      FWork.GetProfileNames(LNames);
+      FProfileCombo.Items.BeginUpdate;
+      try
+        FProfileCombo.Items.Clear;
+        for I := 0 to LNames.Count - 1 do
+          FProfileCombo.Items.Add(LNames[I]);
+      finally
+        FProfileCombo.Items.EndUpdate;
+      end;
+      if LKeep <> '' then
+        FProfileCombo.ItemIndex := FProfileCombo.Items.IndexOf(LKeep)
+      else
+        FProfileCombo.ItemIndex := -1;
+    finally
+      LNames.Free;
+    end;
+  finally
+    FProfileLoading := False;
+  end;
+end;
+
+procedure TSettingsForm.ProfileComboChange(Sender: TObject);
+begin
+  if FProfileLoading then
+    Exit;
+  if FProfileCombo.ItemIndex < 0 then
+    Exit;
+  ApplyProfileExtensions(FProfileCombo.Items[FProfileCombo.ItemIndex]);
+end;
+
+function TSettingsForm.ApplyExtensionsToItem(AItem: TTreeViewItem;
+  AExt: TStringList): Boolean;
+var
+  I: Integer;
+  LIsFolder: Boolean;
+  LAllChecked: Boolean;
+  LExt: string;
+begin
+  LIsFolder := (AItem.TagString <> '') and
+    (AItem.TagString[Length(AItem.TagString)] = '/');
+  if not LIsFolder then
+  begin
+    LExt := ExtractFileExt(AItem.TagString).ToLower;
+    Result := (LExt <> '') and (AExt.IndexOf(LExt) >= 0);
+    AItem.IsChecked := Result;
+    Exit;
+  end;
+  LAllChecked := AItem.Count > 0;
+  for I := 0 to AItem.Count - 1 do
+    if not ApplyExtensionsToItem(AItem[I], AExt) then
+      LAllChecked := False;
+  AItem.IsChecked := LAllChecked;
+  Result := LAllChecked;
+end;
+
+procedure TSettingsForm.ExpandAllItems(AItem: TTreeViewItem);
+var
+  I: Integer;
+begin
+  AItem.Expand;
+  for I := 0 to AItem.Count - 1 do
+    ExpandAllItems(AItem[I]);
+end;
+
+procedure TSettingsForm.ApplyProfileExtensions(const AName: string);
+var
+  LExt, LFolderDummy: TStringList;
+  I: Integer;
+  LValue: string;
+begin
+  if (FTypeTree = nil) or (Trim(AName) = '') then
+    Exit;
+  LExt := TStringList.Create;
+  LFolderDummy := TStringList.Create;
+  try
+    if not FWork.LoadProfile(AName, LExt, LFolderDummy) then
+      Exit;
+    for I := 0 to LExt.Count - 1 do
+    begin
+      LValue := Trim(LExt[I]).ToLower;
+      if (LValue <> '') and (LValue[1] <> '.') then
+        LValue := '.' + LValue;
+      LExt[I] := LValue;
+    end;
+    FTreeSync := True;
+    try
+      for I := 0 to FTypeTree.Count - 1 do
+        ApplyExtensionsToItem(FTypeTree.Items[I], LExt);
+    finally
+      FTreeSync := False;
+    end;
+    for I := 0 to FTypeTree.Count - 1 do
+      ExpandAllItems(FTypeTree.Items[I]);
+  finally
+    LExt.Free;
+    LFolderDummy.Free;
+  end;
+end;
+
+procedure TSettingsForm.CollectCheckedExtsFromItem(AItem: TTreeViewItem;
+  ADest: TStrings);
+var
+  I: Integer;
+  LIsFolder: Boolean;
+  LExt: string;
+begin
+  LIsFolder := (AItem.TagString <> '') and
+    (AItem.TagString[Length(AItem.TagString)] = '/');
+  if (not LIsFolder) and AItem.IsChecked then
+  begin
+    LExt := ExtractFileExt(AItem.TagString).ToLower;
+    if (LExt <> '') and (ADest.IndexOf(LExt) < 0) then
+      ADest.Add(LExt);
+  end;
+  for I := 0 to AItem.Count - 1 do
+    CollectCheckedExtsFromItem(AItem[I], ADest);
+end;
+
+procedure TSettingsForm.CollectCheckedExtensions(ADest: TStrings);
+var
+  I: Integer;
+begin
+  ADest.Clear;
+  if FTypeTree = nil then
+    Exit;
+  for I := 0 to FTypeTree.Count - 1 do
+    CollectCheckedExtsFromItem(FTypeTree.Items[I], ADest);
+end;
+
+procedure TSettingsForm.ProfileSaveClick(Sender: TObject);
+var
+  LSelected, LName: string;
+  LAction: TProfileSaveAction;
+  LExt, LEmpty: TStringList;
+begin
+  LSelected := '';
+  if FProfileCombo.ItemIndex >= 0 then
+    LSelected := FProfileCombo.Items[FProfileCombo.ItemIndex];
+  LAction := ShowProfileNameDialog(Self, LSelected, LName);
+  if LAction = psaNone then
+    Exit;
+  LExt := TStringList.Create;
+  LEmpty := TStringList.Create;
+  try
+    CollectCheckedExtensions(LExt);
+    if LExt.Count = 0 then
+    begin
+      ShowMessage('Marque al menos un archivo con extensi'#$F3'n antes de ' +
+        'guardar el perfil.');
+      Exit;
+    end;
+    if Trim(LName) = '' then
+      Exit;
+    FWork.SaveProfile(LName, LExt, LEmpty);
+    RefreshProfileCombo;
+    FProfileLoading := True;
+    try
+      FProfileCombo.ItemIndex := FProfileCombo.Items.IndexOf(LName);
+    finally
+      FProfileLoading := False;
+    end;
+  finally
+    LExt.Free;
+    LEmpty.Free;
   end;
 end;
 
